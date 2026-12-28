@@ -12,6 +12,10 @@ import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
 
+export const firestoreDatabaseId =
+  (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId ||
+  'ai-studio-officiallywebsit-1878520a-164d-4862-80fd-f2c113e37a24';
+
 function createFirestoreInstance(): Firestore {
   try {
     // Force long-polling to avoid WebChannel streaming timeouts behind proxies,
@@ -23,11 +27,11 @@ function createFirestoreInstance(): Firestore {
         experimentalLongPollingOptions: { timeoutSeconds: 20 },
         ignoreUndefinedProperties: true,
       },
-      firebaseConfig.firestoreDatabaseId,
+      firestoreDatabaseId,
     );
   } catch {
     // Fallback if Firestore was already initialized during hot reload
-    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+    return getFirestore(app, firestoreDatabaseId);
   }
 }
 
@@ -51,14 +55,31 @@ export const GOOGLE_DRIVE_SCOPES: readonly string[] = [
   'https://www.googleapis.com/auth/drive.scripts',
 ];
 
+export const GOOGLE_SLIDES_TASKS_SHEETS_SCOPES: readonly string[] = [
+  'https://www.googleapis.com/auth/presentations',
+  'https://www.googleapis.com/auth/presentations.readonly',
+  'https://www.googleapis.com/auth/spreadsheets',
+  'https://www.googleapis.com/auth/spreadsheets.readonly',
+  'https://www.googleapis.com/auth/tasks',
+  'https://www.googleapis.com/auth/tasks.readonly',
+];
+
+export const GOOGLE_WORKSPACE_SCOPES: readonly string[] = [
+  ...GOOGLE_DRIVE_SCOPES,
+  ...GOOGLE_SLIDES_TASKS_SHEETS_SCOPES,
+];
+
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
-for (const scope of GOOGLE_DRIVE_SCOPES) {
+for (const scope of GOOGLE_WORKSPACE_SCOPES) {
   googleProvider.addScope(scope);
 }
 
+// Least-privilege Google sign-in provider for RAMTi Chat Hub members & subscribers
+export const memberGoogleProvider = new GoogleAuthProvider();
+memberGoogleProvider.setCustomParameters({ prompt: 'select_account' });
+
 export const firebaseProjectId = firebaseConfig.projectId;
-export const firestoreDatabaseId = firebaseConfig.firestoreDatabaseId;
 export const storageBucketName = firebaseConfig.storageBucket;
 
 async function testConnection(attempt = 0): Promise<void> {

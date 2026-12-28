@@ -19,6 +19,9 @@ import {
   adminListActivityLogs,
   adminListMediaAssets,
   adminListAiUpdateRecords,
+  adminListSubscriptionPlans,
+  adminListMemberSubscriptions,
+  listChatChannels,
   getPublicSiteSettings,
 } from '../../lib/repository';
 import { INITIAL_SITE_SETTINGS } from '../../lib/seedData';
@@ -38,7 +41,11 @@ import type {
   SiteSettingsRecord,
   MediaAssetRecord,
   AiUpdateRecord,
+  SubscriptionPlanRecord,
+  MemberSubscriptionRecord,
+  ChatChannelRecord,
 } from '../../lib/types';
+import { DEFAULT_CHAT_CHANNELS, DEFAULT_SUBSCRIPTION_PLANS } from '../../lib/chatAndSubscriptions';
 import { AdminLayout, type AdminSection } from '../../components/AdminLayout';
 import { GoogleDriveProvider } from '../../contexts/GoogleDriveContext';
 import { AdminOverview } from './AdminOverview';
@@ -54,6 +61,8 @@ import { AdminInquiries } from './AdminInquiries';
 import { AdminActivityLogs } from './AdminActivityLogs';
 import { AdminBackupRecovery } from './AdminBackupRecovery';
 import { AdminAiUpdateCenter } from './AdminAiUpdateCenter';
+import { AdminWorkspaceStudio } from './AdminWorkspaceStudio';
+import { AdminChatSubscriptions } from './AdminChatSubscriptions';
 
 export const AdminDashboardPage: React.FC = () => {
   const { user, authReady, isSuperAdmin } = useAuth();
@@ -73,6 +82,9 @@ export const AdminDashboardPage: React.FC = () => {
   const [logs, setLogs] = useState<ActivityLogRecord[]>([]);
   const [mediaAssets, setMediaAssets] = useState<MediaAssetRecord[]>([]);
   const [aiUpdateRecords, setAiUpdateRecords] = useState<AiUpdateRecord[]>([]);
+  const [subscriptionPlans, setSubscriptionPlans] = useState<SubscriptionPlanRecord[]>(DEFAULT_SUBSCRIPTION_PLANS);
+  const [memberSubscriptions, setMemberSubscriptions] = useState<MemberSubscriptionRecord[]>([]);
+  const [chatChannels, setChatChannels] = useState<ChatChannelRecord[]>(DEFAULT_CHAT_CHANNELS);
   const [settings, setSettings] = useState<SiteSettingsRecord>({
     id: 'public',
     ...INITIAL_SITE_SETTINGS,
@@ -80,7 +92,7 @@ export const AdminDashboardPage: React.FC = () => {
   });
 
   const refreshAll = useCallback(async () => {
-    const [pr, ca, al, ph, up, an, dc, inq, us, pe, lg, ma, aiUpd, st] = await Promise.all([
+    const [pr, ca, al, ph, up, an, dc, inq, us, pe, lg, ma, aiUpd, pl, ms, ch, st] = await Promise.all([
       adminListProjects(),
       adminListCategories(),
       adminListAlbums(),
@@ -94,6 +106,9 @@ export const AdminDashboardPage: React.FC = () => {
       adminListActivityLogs(),
       adminListMediaAssets(),
       adminListAiUpdateRecords(),
+      adminListSubscriptionPlans(),
+      adminListMemberSubscriptions(),
+      listChatChannels(),
       getPublicSiteSettings(),
     ]);
     setProjects(pr);
@@ -109,6 +124,9 @@ export const AdminDashboardPage: React.FC = () => {
     setLogs(lg);
     setMediaAssets(ma);
     setAiUpdateRecords(aiUpd);
+    setSubscriptionPlans(pl.length > 0 ? pl : DEFAULT_SUBSCRIPTION_PLANS);
+    setMemberSubscriptions(ms);
+    setChatChannels(ch);
     setSettings(st);
   }, []);
 
@@ -198,6 +216,7 @@ export const AdminDashboardPage: React.FC = () => {
               onRefresh={refreshAll}
             />
           )}
+          {section === 'workspace' && <AdminWorkspaceStudio projects={projects} />}
           {section === 'projects' && (
             <AdminProjects
               projects={projects}
@@ -274,6 +293,14 @@ export const AdminDashboardPage: React.FC = () => {
               mediaAssets={mediaAssets}
               photos={photos}
               projects={projects}
+              onRefresh={refreshAll}
+            />
+          )}
+          {section === 'chat-hub' && (
+            <AdminChatSubscriptions
+              plans={subscriptionPlans}
+              members={memberSubscriptions}
+              channels={chatChannels}
               onRefresh={refreshAll}
             />
           )}

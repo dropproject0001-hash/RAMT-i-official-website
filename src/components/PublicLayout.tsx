@@ -14,6 +14,7 @@ import { GlobalSearchModal } from './GlobalSearchModal';
 import { DocumentViewerModal } from './DocumentViewerModal';
 import { AmbientBackdrop } from './AmbientBackdrop';
 import { SoundControlWidget } from './SoundControlWidget';
+import { ThemePalettePicker } from './ThemePalettePicker';
 
 const GRID_PREF_STORAGE_KEY = 'ramti_grid_effect_pref_v1';
 
@@ -222,11 +223,12 @@ export const PublicHeaderBar: React.FC<{
           </Link>
         )}
 
-        <nav className="hidden md:flex items-center gap-7 text-sm font-medium" aria-label="Primary navigation">
+        <nav className="hidden md:flex items-center gap-5 lg:gap-6 text-sm font-medium" aria-label="Primary navigation">
           {regularItems.map(renderNavLink)}
         </nav>
 
         <div className="flex items-center gap-2 shrink-0">
+          {!isPreview && <ThemePalettePicker align="right" />}
           {!isPreview && (
             <button
               type="button"
@@ -237,11 +239,11 @@ export const PublicHeaderBar: React.FC<{
               title={isLight ? 'Light Mode active — Switch to Dark Mode' : 'Dark Mode active — Switch to Light Mode'}
               className={`inline-flex h-9 items-center gap-1.5 rounded-md border px-2.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                 isLight
-                  ? 'border-[#0B5ED7]/45 bg-[#0B5ED7]/10 text-[#0B5ED7] hover:bg-[#0B5ED7]/18'
-                  : 'border-[var(--ramti-border)] bg-[var(--ramti-surface)] text-[#E8ECF2] hover:border-[#22D3EE]/60 hover:text-[#22D3EE]'
+                  ? 'border-slate-300 bg-white text-slate-800 hover:bg-slate-50 shadow-xs'
+                  : 'border-[var(--ramti-border)] bg-[var(--ramti-surface)] text-[var(--ramti-text)] hover:border-[var(--ramti-secondary)]/60'
               }`}
             >
-              {isLight ? <Moon className="h-3.5 w-3.5 shrink-0" /> : <Sun className="h-3.5 w-3.5 shrink-0" />}
+              {isLight ? <Moon className="h-3.5 w-3.5 shrink-0 text-sky-600" /> : <Sun className="h-3.5 w-3.5 shrink-0 text-amber-400" />}
               <span className="hidden lg:inline">{isLight ? 'Dark' : 'Light'}</span>
             </button>
           )}
@@ -328,6 +330,12 @@ export const PublicHeaderBar: React.FC<{
             <Search className="h-4 w-4" />
             Search Hub / Ask AI
           </button>
+          <div className="pt-2 pb-1 px-1">
+            <span className="text-[11px] font-bold uppercase tracking-wider opacity-70 px-2 mb-1.5 block">
+              Color Palette (4 Choices)
+            </span>
+            <ThemePalettePicker align="left" className="w-full" />
+          </div>
           <button
             type="button"
             onClick={onToggleTheme}
@@ -453,6 +461,7 @@ export const PublicFooterBar: React.FC<{
               <ul className="space-y-2" style={{ color: theme.textSecondary }}>
                 <li><Link to="/gallery" className="hover:text-[var(--ramti-text)] transition-colors">Gallery</Link></li>
                 <li><Link to="/updates" className="hover:text-[var(--ramti-text)] transition-colors">Latest Updates</Link></li>
+                <li><Link to="/chat-hub" className="hover:text-[var(--ramti-text)] transition-colors">Chat Hub &amp; Tiers</Link></li>
                 <li><Link to="/about" className="hover:text-[var(--ramti-text)] transition-colors">About</Link></li>
                 <li><Link to="/contact" className="hover:text-[var(--ramti-text)] transition-colors">Contact</Link></li>
               </ul>

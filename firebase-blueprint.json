@@ -356,6 +356,86 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["fingerprint", "title", "targetProjectId", "targetProjectTitle", "targetEntityType", "sourceType", "responsibleTier", "classification", "approvalStatus", "scopeCheck", "summary", "proposedPatchJson", "createdBy", "updatedBy", "createdAt", "updatedAt"]
+    },
+    "SubscriptionPlan": {
+      "title": "SubscriptionPlan",
+      "description": "Paid subscriber, donator, and Pro Software membership plan definitions granting access to RAMTi Chat Hub, pioneer technician guidance, and early prototype releases.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "slug": { "type": "string", "minLength": 1, "maxLength": 120, "pattern": "^[a-z0-9\\-]+$" },
+        "tierKey": { "type": "string", "enum": ["free_updates", "supporter", "pro_software", "workshop_sponsor"] },
+        "amountCents": { "type": "integer" },
+        "currency": { "type": "string", "enum": ["USD", "PHP"] },
+        "billingInterval": { "type": "string", "enum": ["free", "monthly", "yearly", "one_time"] },
+        "tagline": { "type": "string", "maxLength": 240 },
+        "perks": { "type": "array", "description": "Up to 12 concise benefit bullets." },
+        "unlocksChatHub": { "type": "boolean" },
+        "unlocksPrototypes": { "type": "boolean" },
+        "unlocksPioneerGuidance": { "type": "boolean" },
+        "badgeLabel": { "type": "string", "maxLength": 60 },
+        "order": { "type": "integer" },
+        "active": { "type": "boolean" },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "slug", "tierKey", "amountCents", "currency", "billingInterval", "unlocksChatHub", "unlocksPrototypes", "unlocksPioneerGuidance", "order", "active", "updatedBy", "updatedAt"]
+    },
+    "MemberSubscription": {
+      "title": "MemberSubscription",
+      "description": "Subscriber, Donator, Pro Software user, Pioneer Technician, Panel Team, or Owner profile for RAMTi Chat Hub.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "registeredDisplayName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "softwareProduct": { "type": "string", "maxLength": 120 },
+        "softwareLicenseRef": { "type": "string", "maxLength": 80 },
+        "specialty": { "type": "string", "maxLength": 140 },
+        "planKey": { "type": "string", "enum": ["free_updates", "supporter", "pro_software", "workshop_sponsor"] },
+        "memberRole": { "type": "string", "enum": ["owner", "team_panel", "pioneer_technician", "pro_member", "donator", "subscriber", "member"] },
+        "status": { "type": "string", "enum": ["active", "pending", "suspended"] },
+        "amountPaidCents": { "type": "integer" },
+        "currency": { "type": "string", "enum": ["USD", "PHP"] },
+        "chatEnabled": { "type": "boolean" },
+        "prototypeAccess": { "type": "boolean" },
+        "freeTierUpdatesOptIn": { "type": "boolean" },
+        "receiptRef": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "registeredDisplayName", "planKey", "memberRole", "status", "amountPaidCents", "currency", "chatEnabled", "prototypeAccess", "freeTierUpdatesOptIn", "createdAt", "updatedAt"]
+    },
+    "ChatChannel": {
+      "title": "ChatChannel",
+      "description": "RAMTi Chat Hub technical channel for pioneer technician guidance, Pro software support, and free-tier prototype updates.",
+      "type": "object",
+      "properties": {
+        "slug": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-z0-9\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "description": { "type": "string", "maxLength": 300 },
+        "accessLevel": { "type": "string", "enum": ["all_subscribers", "pro_and_donators", "team_and_pioneers"] },
+        "order": { "type": "integer" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["slug", "name", "accessLevel", "order", "createdBy", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Real-time RAMTi Chat Hub message synced with WebSocket broadcast.",
+      "type": "object",
+      "properties": {
+        "channelId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "senderDisplayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "senderRole": { "type": "string", "enum": ["owner", "team_panel", "pioneer_technician", "pro_member", "donator", "subscriber", "member"] },
+        "senderBadge": { "type": "string", "maxLength": 60 },
+        "softwareTag": { "type": "string", "maxLength": 100 },
+        "body": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["channelId", "senderUid", "senderDisplayName", "senderRole", "body", "createdAt"]
     }
   },
   "firestore": {
@@ -376,6 +456,10 @@
     "/media_assets/{assetId}": { "schema": { "$ref": "#/entities/MediaAsset" }, "description": "Private Admin Media Library asset index." },
     "/visual_configs/{configId}": { "schema": { "$ref": "#/entities/VisualConfig" }, "description": "Draft (Super Admin only) and Published (public read) visual editor configurations." },
     "/visual_revisions/{revisionId}": { "schema": { "$ref": "#/entities/VisualRevision" }, "description": "Immutable published revision history for rollback and restore." },
-    "/ai_update_records/{recordId}": { "schema": { "$ref": "#/entities/AiUpdateRecord" }, "description": "Private Super Admin queue and audit trail for the Three-Tier AI Intelligent Update Management System." }
+    "/ai_update_records/{recordId}": { "schema": { "$ref": "#/entities/AiUpdateRecord" }, "description": "Private Super Admin queue and audit trail for the Three-Tier AI Intelligent Update Management System." },
+    "/subscription_plans/{planId}": { "schema": { "$ref": "#/entities/SubscriptionPlan" }, "description": "Publicly readable subscription and supporter plan catalog; writable by Super Admin." },
+    "/member_subscriptions/{uid}": { "schema": { "$ref": "#/entities/MemberSubscription" }, "description": "PII-isolated subscriber, donator, Pro software, and pioneer technician memberships." },
+    "/chat_channels/{channelId}": { "schema": { "$ref": "#/entities/ChatChannel" }, "description": "RAMTi Chat Hub channel definitions." },
+    "/chat_messages/{messageId}": { "schema": { "$ref": "#/entities/ChatMessage" }, "description": "Persistent RAMTi Chat Hub messages without PII." }
   }
 }

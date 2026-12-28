@@ -1,10 +1,12 @@
 import 'dotenv/config';
+import crypto from 'crypto';
 import express from 'express';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import { z } from 'zod';
 import { GoogleGenAI } from '@google/genai';
+import { WebSocketServer, WebSocket } from 'ws';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -12,6 +14,7 @@ const __dirname = path.dirname(__filename);
 const SUPER_ADMIN_EMAIL = 'dropproject0001@gmail.com';
 const AI_MODEL = 'gemini-3.5-flash-lite';
 const TTS_MODEL = 'gemini-3.8-flash-lite-tts';
+const RUNTIME_SIGNING_SECRET = process.env.SUBSCRIPTION_SIGNING_SECRET?.trim() || crypto.randomBytes(32).toString('hex');
 
 // Audio TTS requires v1beta (SDK 3.0+ defaults to v1).
 const audioAi = process.env.GEMINI_API_KEY?.trim() && process.env.GEMINI_API_KEY.trim() !== 'MY_GEMINI_API_KEY'
@@ -24,17 +27,26 @@ const audioAi = process.env.GEMINI_API_KEY?.trim() && process.env.GEMINI_API_KEY
     })
   : null;
 
-function readFirebaseApiKey(): string {
+function readFirebaseConfig(): { apiKey: string; projectId: string; firestoreDatabaseId: string } {
   try {
     const raw = fs.readFileSync(path.resolve(__dirname, 'firebase-applet-config.json'), 'utf8');
-    const parsed = JSON.parse(raw) as { apiKey?: string };
-    return parsed.apiKey || '';
+    const parsed = JSON.parse(raw) as {
+      apiKey?: string;
+      projectId?: string;
+      firestoreDatabaseId?: string;
+    };
+    return {
+      apiKey: parsed.apiKey || '',
+      projectId: parsed.projectId || '',
+      firestoreDatabaseId: parsed.firestoreDatabaseId || '(default)',
+    };
   } catch {
-    return '';
+    return { apiKey: '', projectId: '', firestoreDatabaseId: '(default)' };
   }
 }
 
-const FIREBASE_API_KEY = readFirebaseApiKey();
+const FIREBASE_CONF = readFirebaseConfig();
+const FIREBASE_API_KEY = FIREBASE_CONF.apiKey;
 
 function getGeminiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -47,12 +59,20 @@ function getGeminiClient(): GoogleGenAI | null {
   });
 }
 
-async function verifySuperAdminBearer(authHeader?: string): Promise<{ ok: boolean; email?: string; error?: string }> {
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    return { ok: false, error: 'Missing Authorization Bearer token.' };
-  }
-  const idToken = authHeader.slice('Bearer '.length).trim();
-  if (!idToken) return { ok: false, error: 'Empty ID token.' };
+interface VerifiedFirebaseUser {
+  ok: true;
+  uid: string;
+  email: string;
+  displayName: string;
+  isSuperAdmin: boolean;
+  idToken: string;
+}
+
+async function verifyFirebaseIdToken(
+  idToken: string,
+): Promise<VerifiedFirebaseUser | { ok: false; error: string }> {
+  const trimmed = idToken.trim();
+  if (!trimmed) return { ok: false, error: 'Empty ID token.' };
   if (!FIREBASE_API_KEY) return { ok: false, error: 'Server Firebase configuration missing.' };
 
   try {
@@ -61,25 +81,116 @@ async function verifySuperAdminBearer(authHeader?: string): Promise<{ ok: boolea
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ idToken }),
+        body: JSON.stringify({ idToken: trimmed }),
       },
     );
     if (!resp.ok) {
       return { ok: false, error: 'Invalid or expired authentication token.' };
     }
     const data = (await resp.json()) as {
-      users?: Array<{ email?: string; emailVerified?: boolean; disabled?: boolean }>;
+      users?: Array<{
+        localId?: string;
+        email?: string;
+        emailVerified?: boolean;
+        displayName?: string;
+        disabled?: boolean;
+      }>;
     };
     const user = data.users?.[0];
-    if (!user || user.disabled) {
+    if (!user || user.disabled || !user.localId) {
       return { ok: false, error: 'Account unavailable.' };
     }
-    if (!user.emailVerified || (user.email || '').toLowerCase() !== SUPER_ADMIN_EMAIL) {
-      return { ok: false, error: 'Super Admin privileges required.' };
+    if (!user.emailVerified || !user.email) {
+      return { ok: false, error: 'Verified email required.' };
     }
-    return { ok: true, email: user.email };
+    return {
+      ok: true,
+      uid: user.localId,
+      email: user.email,
+      displayName: user.displayName || user.email.split('@')[0] || 'Member',
+      isSuperAdmin: user.email.toLowerCase() === SUPER_ADMIN_EMAIL,
+      idToken: trimmed,
+    };
   } catch {
     return { ok: false, error: 'Unable to verify authentication session.' };
+  }
+}
+
+async function verifySuperAdminBearer(authHeader?: string): Promise<{ ok: boolean; email?: string; error?: string }> {
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return { ok: false, error: 'Missing Authorization Bearer token.' };
+  }
+  const verified = await verifyFirebaseIdToken(authHeader.slice('Bearer '.length));
+  if (!verified.ok) return { ok: false, error: verified.error };
+  if (!verified.isSuperAdmin) {
+    return { ok: false, error: 'Super Admin privileges required.' };
+  }
+  return { ok: true, email: verified.email };
+}
+
+interface ServerMemberEntitlement {
+  uid: string;
+  registeredDisplayName: string;
+  memberRole: 'owner' | 'team_panel' | 'pioneer_technician' | 'pro_member' | 'donator' | 'subscriber' | 'member';
+  planKey: 'free_updates' | 'supporter' | 'pro_software' | 'workshop_sponsor';
+  softwareProduct?: string;
+  specialty?: string;
+  status: 'active' | 'pending' | 'suspended';
+  chatEnabled: boolean;
+}
+
+function readFirestoreField(
+  fields: Record<string, { stringValue?: string; booleanValue?: boolean; integerValue?: string }>,
+  key: string,
+) {
+  return fields[key];
+}
+
+async function fetchMemberEntitlementFromFirestore(
+  user: VerifiedFirebaseUser,
+): Promise<ServerMemberEntitlement | null> {
+  if (!FIREBASE_CONF.projectId) return null;
+  const dbId = FIREBASE_CONF.firestoreDatabaseId || '(default)';
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(FIREBASE_CONF.projectId)}/databases/${encodeURIComponent(dbId)}/documents/member_subscriptions/${encodeURIComponent(user.uid)}`;
+  try {
+    const resp = await fetch(url, {
+      headers: { Authorization: `Bearer ${user.idToken}` },
+    });
+    if (!resp.ok) return null;
+    const json = (await resp.json()) as {
+      fields?: Record<string, { stringValue?: string; booleanValue?: boolean; integerValue?: string }>;
+    };
+    const f = json.fields;
+    if (!f) return null;
+
+    const roleRaw = readFirestoreField(f, 'memberRole')?.stringValue || 'member';
+    const planRaw = readFirestoreField(f, 'planKey')?.stringValue || 'free_updates';
+    const statusRaw = readFirestoreField(f, 'status')?.stringValue || 'active';
+
+    const validRoles = new Set([
+      'owner',
+      'team_panel',
+      'pioneer_technician',
+      'pro_member',
+      'donator',
+      'subscriber',
+      'member',
+    ]);
+    const validPlans = new Set(['free_updates', 'supporter', 'pro_software', 'workshop_sponsor']);
+
+    return {
+      uid: user.uid,
+      registeredDisplayName:
+        readFirestoreField(f, 'registeredDisplayName')?.stringValue || user.displayName,
+      memberRole: (validRoles.has(roleRaw) ? roleRaw : 'member') as ServerMemberEntitlement['memberRole'],
+      planKey: (validPlans.has(planRaw) ? planRaw : 'free_updates') as ServerMemberEntitlement['planKey'],
+      softwareProduct: readFirestoreField(f, 'softwareProduct')?.stringValue,
+      specialty: readFirestoreField(f, 'specialty')?.stringValue,
+      status: (statusRaw === 'suspended' ? 'suspended' : statusRaw === 'pending' ? 'pending' : 'active'),
+      chatEnabled: Boolean(readFirestoreField(f, 'chatEnabled')?.booleanValue),
+    };
+  } catch {
+    return null;
   }
 }
 
@@ -954,6 +1065,189 @@ async function startServer() {
     }
   });
 
+  // Authoritative Subscription & Software License Activation Endpoint
+  const SubscriptionCheckoutSchema = z.object({
+    planKey: z.enum(['free_updates', 'supporter', 'pro_software', 'workshop_sponsor']),
+    registeredDisplayName: z.string().trim().min(2).max(80),
+    softwareProduct: z.string().trim().max(120).optional().default(''),
+    softwareLicenseRef: z.string().trim().max(80).optional().default(''),
+    specialty: z.string().trim().max(140).optional().default(''),
+    amountCents: z.number().int().min(0).max(5000000),
+    currency: z.enum(['USD', 'PHP']).optional().default('USD'),
+    freeTierUpdatesOptIn: z.boolean().optional().default(true),
+  });
+
+  const PLAN_MINIMUM_CENTS: Record<'free_updates' | 'supporter' | 'pro_software' | 'workshop_sponsor', number> = {
+    free_updates: 0,
+    supporter: 500,
+    pro_software: 2900,
+    workshop_sponsor: 7900,
+  };
+
+  app.post('/api/subscriptions/checkout', async (req, res) => {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      res.status(401).json({ error: 'Sign in with Google before activating a subscription.' });
+      return;
+    }
+    const verified = await verifyFirebaseIdToken(authHeader.slice('Bearer '.length));
+    if (!verified.ok) {
+      res.status(401).json({ error: verified.error });
+      return;
+    }
+
+    const parsed = SubscriptionCheckoutSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid subscription details. Enter a registered name (2-80 chars).' });
+      return;
+    }
+
+    const data = parsed.data;
+    const minCents = PLAN_MINIMUM_CENTS[data.planKey];
+    const finalAmountCents = data.planKey === 'free_updates' ? 0 : Math.max(minCents, data.amountCents);
+    const ts = Date.now().toString(36);
+    const sig = crypto
+      .createHmac('sha256', RUNTIME_SIGNING_SECRET)
+      .update(`${verified.uid}:${data.planKey}:${finalAmountCents}:${ts}`)
+      .digest('hex')
+      .slice(0, 16);
+    const receiptRef = data.planKey === 'free_updates' ? '' : `ramti_sub_${sig}_${ts}`;
+
+    const isPaid = data.planKey !== 'free_updates';
+    const memberRole = verified.isSuperAdmin
+      ? 'owner'
+      : data.planKey === 'supporter'
+        ? 'donator'
+        : data.planKey === 'pro_software' || data.planKey === 'workshop_sponsor'
+          ? 'pro_member'
+          : 'member';
+
+    res.json({
+      activated: true,
+      uid: verified.uid,
+      email: verified.email,
+      registeredDisplayName: data.registeredDisplayName,
+      softwareProduct: data.softwareProduct || (isPaid ? 'RAMTi Hub Supporter' : 'Free-Tier Insider'),
+      softwareLicenseRef: data.softwareLicenseRef,
+      specialty: data.specialty,
+      planKey: data.planKey,
+      memberRole,
+      status: 'active',
+      amountPaidCents: finalAmountCents,
+      currency: data.currency,
+      chatEnabled: isPaid || verified.isSuperAdmin,
+      prototypeAccess: isPaid || verified.isSuperAdmin,
+      freeTierUpdatesOptIn: data.freeTierUpdatesOptIn,
+      receiptRef,
+    });
+  });
+
+  // Live Real-Time Chat Presence & Message Buffer
+  interface LiveChatClient {
+    ws: WebSocket;
+    uid: string;
+    registeredDisplayName: string;
+    memberRole: ServerMemberEntitlement['memberRole'];
+    badgeLabel: string;
+    softwareProduct?: string;
+    specialty?: string;
+    channelId: string;
+  }
+
+  interface LiveChatMessage {
+    id: string;
+    channelId: string;
+    senderUid: string;
+    senderDisplayName: string;
+    senderRole: ServerMemberEntitlement['memberRole'];
+    senderBadge: string;
+    softwareTag?: string;
+    body: string;
+    createdAt: string;
+    clientTempId?: string;
+  }
+
+  const activeClients = new Map<WebSocket, LiveChatClient>();
+  const channelMessageBuffers = new Map<string, LiveChatMessage[]>();
+
+  function getRoleBadgeText(role: ServerMemberEntitlement['memberRole']): string {
+    switch (role) {
+      case 'owner':
+        return 'OWNER';
+      case 'team_panel':
+        return 'PANEL TEAM';
+      case 'pioneer_technician':
+        return 'PIONEER TECH';
+      case 'pro_member':
+        return 'PRO SOFTWARE';
+      case 'donator':
+        return 'DONATOR';
+      case 'subscriber':
+        return 'SUBSCRIBER';
+      default:
+        return 'MEMBER';
+    }
+  }
+
+  function snapshotOnlineRoster() {
+    const deduped = new Map<
+      string,
+      {
+        uid: string;
+        registeredDisplayName: string;
+        memberRole: ServerMemberEntitlement['memberRole'];
+        badgeLabel: string;
+        softwareProduct?: string;
+        specialty?: string;
+        channelId: string;
+      }
+    >();
+    for (const c of activeClients.values()) {
+      deduped.set(c.uid, {
+        uid: c.uid,
+        registeredDisplayName: c.registeredDisplayName,
+        memberRole: c.memberRole,
+        badgeLabel: c.badgeLabel,
+        softwareProduct: c.softwareProduct,
+        specialty: c.specialty,
+        channelId: c.channelId,
+      });
+    }
+    return Array.from(deduped.values());
+  }
+
+  function broadcastPresence() {
+    const payload = JSON.stringify({
+      type: 'presence:update',
+      roster: snapshotOnlineRoster(),
+    });
+    for (const c of activeClients.values()) {
+      if (c.ws.readyState === WebSocket.OPEN) {
+        c.ws.send(payload);
+      }
+    }
+  }
+
+  function broadcastChannelMessage(msg: LiveChatMessage) {
+    const list = channelMessageBuffers.get(msg.channelId) || [];
+    if (!list.some((m) => m.id === msg.id)) {
+      list.push(msg);
+      if (list.length > 80) list.shift();
+      channelMessageBuffers.set(msg.channelId, list);
+    }
+
+    const payload = JSON.stringify({ type: 'chat:message', message: msg });
+    for (const c of activeClients.values()) {
+      if (c.ws.readyState === WebSocket.OPEN && c.channelId === msg.channelId) {
+        c.ws.send(payload);
+      }
+    }
+  }
+
+  app.get('/api/chat/presence', (_req, res) => {
+    res.json({ roster: snapshotOnlineRoster() });
+  });
+
   const isProd = process.env.NODE_ENV === 'production';
   const distPath = path.resolve(__dirname, 'dist');
 
@@ -976,8 +1270,177 @@ async function startServer() {
   }
 
   const port = Number(process.env.PORT || 3000);
-  app.listen(port, '0.0.0.0', () => {
+  const httpServer = app.listen(port, '0.0.0.0', () => {
     console.log(`Personal Innovation Hub server listening on port ${port}`);
+  });
+
+  const chatWss = new WebSocketServer({ noServer: true });
+
+  httpServer.on('upgrade', (request, socket, head) => {
+    const reqUrl = request.url || '';
+    if (!reqUrl.startsWith('/ws/chat')) {
+      return;
+    }
+    chatWss.handleUpgrade(request, socket, head, (ws) => {
+      chatWss.emit('connection', ws, request);
+    });
+  });
+
+  chatWss.on('connection', (ws) => {
+    let authenticatedClient: LiveChatClient | null = null;
+    const authTimer = setTimeout(() => {
+      if (!authenticatedClient && ws.readyState === WebSocket.OPEN) {
+        ws.close(4001, 'Authentication timeout');
+      }
+    }, 12_000);
+
+    ws.on('message', async (raw) => {
+      let msg: Record<string, unknown>;
+      try {
+        msg = JSON.parse(String(raw)) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+
+      if (msg.type === 'ping') {
+        if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'pong' }));
+        return;
+      }
+
+      if (msg.type === 'auth') {
+        const idToken = typeof msg.idToken === 'string' ? msg.idToken : '';
+        const channelId =
+          typeof msg.channelId === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(msg.channelId)
+            ? msg.channelId
+            : 'chan-general-free-tiers';
+
+        const verified = await verifyFirebaseIdToken(idToken);
+        if (!verified.ok) {
+          ws.send(JSON.stringify({ type: 'error', error: verified.error }));
+          ws.close(4001, verified.error);
+          return;
+        }
+
+        const firestoreEntitlement = await fetchMemberEntitlementFromFirestore(verified);
+        const canChat =
+          verified.isSuperAdmin ||
+          (firestoreEntitlement &&
+            firestoreEntitlement.status === 'active' &&
+            (firestoreEntitlement.chatEnabled ||
+              firestoreEntitlement.memberRole === 'owner' ||
+              firestoreEntitlement.memberRole === 'team_panel' ||
+              firestoreEntitlement.memberRole === 'pioneer_technician'));
+
+        if (!canChat) {
+          ws.send(
+            JSON.stringify({
+              type: 'error',
+              error: 'Active paid subscription, donator pass, or Pro software membership required for live chat.',
+            }),
+          );
+          ws.close(4003, 'Subscription required');
+          return;
+        }
+
+        clearTimeout(authTimer);
+        const effectiveRole: ServerMemberEntitlement['memberRole'] = verified.isSuperAdmin
+          ? 'owner'
+          : firestoreEntitlement?.memberRole || 'subscriber';
+        const effectiveName = (
+          firestoreEntitlement?.registeredDisplayName ||
+          (verified.isSuperAdmin ? 'Ruben Llego' : verified.displayName)
+        ).slice(0, 80);
+
+        authenticatedClient = {
+          ws,
+          uid: verified.uid,
+          registeredDisplayName: effectiveName,
+          memberRole: effectiveRole,
+          badgeLabel: getRoleBadgeText(effectiveRole),
+          softwareProduct:
+            firestoreEntitlement?.softwareProduct || (verified.isSuperAdmin ? 'RAMTi Founder Suite' : undefined),
+          specialty: firestoreEntitlement?.specialty,
+          channelId,
+        };
+
+        activeClients.set(ws, authenticatedClient);
+        const history = channelMessageBuffers.get(channelId) || [];
+        ws.send(
+          JSON.stringify({
+            type: 'auth:ok',
+            self: {
+              uid: authenticatedClient.uid,
+              registeredDisplayName: authenticatedClient.registeredDisplayName,
+              memberRole: authenticatedClient.memberRole,
+              badgeLabel: authenticatedClient.badgeLabel,
+              softwareProduct: authenticatedClient.softwareProduct,
+            },
+            history,
+            roster: snapshotOnlineRoster(),
+          }),
+        );
+        broadcastPresence();
+        return;
+      }
+
+      if (!authenticatedClient) {
+        ws.send(JSON.stringify({ type: 'error', error: 'Authenticate before sending messages.' }));
+        return;
+      }
+
+      if (msg.type === 'join_channel') {
+        const nextChannel =
+          typeof msg.channelId === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(msg.channelId)
+            ? msg.channelId
+            : authenticatedClient.channelId;
+        authenticatedClient.channelId = nextChannel;
+        ws.send(
+          JSON.stringify({
+            type: 'channel:joined',
+            channelId: nextChannel,
+            history: channelMessageBuffers.get(nextChannel) || [],
+          }),
+        );
+        broadcastPresence();
+        return;
+      }
+
+      if (msg.type === 'chat:send') {
+        const body = typeof msg.body === 'string' ? msg.body.trim().slice(0, 2000) : '';
+        if (!body) return;
+        const targetChannel =
+          typeof msg.channelId === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(msg.channelId)
+            ? msg.channelId
+            : authenticatedClient.channelId;
+        const clientTempId = typeof msg.clientTempId === 'string' ? msg.clientTempId.slice(0, 80) : undefined;
+        const messageId =
+          typeof msg.messageId === 'string' && /^[a-zA-Z0-9_-]{6,80}$/.test(msg.messageId)
+            ? msg.messageId
+            : `msg-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+
+        const chatMsg: LiveChatMessage = {
+          id: messageId,
+          channelId: targetChannel,
+          senderUid: authenticatedClient.uid,
+          senderDisplayName: authenticatedClient.registeredDisplayName,
+          senderRole: authenticatedClient.memberRole,
+          senderBadge: authenticatedClient.badgeLabel,
+          softwareTag: authenticatedClient.softwareProduct,
+          body,
+          createdAt: new Date().toISOString(),
+          clientTempId,
+        };
+        broadcastChannelMessage(chatMsg);
+      }
+    });
+
+    ws.on('close', () => {
+      clearTimeout(authTimer);
+      if (activeClients.has(ws)) {
+        activeClients.delete(ws);
+        broadcastPresence();
+      }
+    });
   });
 }
 

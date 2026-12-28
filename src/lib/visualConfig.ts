@@ -253,7 +253,7 @@ export interface VisualThemePreset {
 export const VISUAL_THEME_PRESETS: VisualThemePreset[] = [
   {
     id: 'ramti-navy-cyan',
-    name: 'RAMTi Electric Navy',
+    name: 'RAMTi Electric Cyan',
     description: 'Deep automotive navy with metallic silver and electric blue-cyan highlights.',
     theme: {
       primaryColor: '#2E8BFF',
@@ -267,48 +267,48 @@ export const VISUAL_THEME_PRESETS: VisualThemePreset[] = [
     },
   },
   {
-    id: 'executive-obsidian',
-    name: 'Executive Obsidian',
-    description: 'High-contrast graphite and deep black with electric blue studio lighting.',
+    id: 'monza-red',
+    name: 'Monza Red Supercar',
+    description: 'Maranello Italian supercar racing crimson with high-contrast carmine surfaces.',
     theme: {
-      primaryColor: '#2E8BFF',
-      secondaryColor: '#52A0FF',
-      bgBase: '#07090D',
-      surfaceColor: '#0E131B',
-      borderColor: '#232C3B',
-      textPrimary: '#F1F5FA',
-      textSecondary: '#93A0B4',
+      primaryColor: '#EF4444',
+      secondaryColor: '#F87171',
+      bgBase: '#0B0708',
+      surfaceColor: '#180F12',
+      borderColor: '#3D1F26',
+      textPrimary: '#FFF1F2',
+      textSecondary: '#FDA4AF',
       gradientStyle: 'executive-blue',
     },
   },
   {
-    id: 'titanium-slate',
-    name: 'Titanium Slate',
-    description: 'Cool machined aluminum slate surfaces with crisp ice-blue accents.',
+    id: 'high-voltage-amber',
+    name: 'High-Voltage Amber',
+    description: 'ECU dyno and calibration gold with dark carbon bronze weave surfaces.',
     theme: {
-      primaryColor: '#3B82F6',
-      secondaryColor: '#67E8F9',
-      bgBase: '#0A0E16',
-      surfaceColor: '#141B27',
-      borderColor: '#2A3548',
-      textPrimary: '#F8FAFC',
-      textSecondary: '#9BA9BE',
+      primaryColor: '#F59E0B',
+      secondaryColor: '#FBBF24',
+      bgBase: '#0C0A06',
+      surfaceColor: '#1A160F',
+      borderColor: '#3E321F',
+      textPrimary: '#FFFBEB',
+      textSecondary: '#FDE68A',
       gradientStyle: 'obsidian-silver',
     },
   },
   {
-    id: 'minimal-carbon',
-    name: 'Minimal Carbon',
-    description: 'Flat matte charcoal canvas focused purely on photography and type.',
+    id: 'bavarian-ice-blue',
+    name: 'Bavarian Ice Blue',
+    description: 'BMW M specialist precision blue and cool alpine frost titanium slate.',
     theme: {
-      primaryColor: '#2563EB',
-      secondaryColor: '#38BDF8',
-      bgBase: '#08090C',
-      surfaceColor: '#111318',
-      borderColor: '#242934',
-      textPrimary: '#ECEFF4',
-      textSecondary: '#8F9BB0',
-      gradientStyle: 'flat',
+      primaryColor: '#3B82F6',
+      secondaryColor: '#60A5FA',
+      bgBase: '#070A11',
+      surfaceColor: '#0F172A',
+      borderColor: '#25334D',
+      textPrimary: '#F0F6FF',
+      textSecondary: '#93C5FD',
+      gradientStyle: 'obsidian-silver',
     },
   },
 ];
@@ -560,6 +560,7 @@ export const DEFAULT_VISUAL_CONFIG: VisualSiteConfig = {
     { id: 'nav-technology', label: 'Technology', href: '/technology', icon: 'cpu', visible: true, isExternal: false, openInNewTab: false },
     { id: 'nav-gallery', label: 'Gallery', href: '/gallery', icon: 'images', visible: true, isExternal: false, openInNewTab: false },
     { id: 'nav-updates', label: 'Updates', href: '/updates', icon: 'bell', visible: true, isExternal: false, openInNewTab: false },
+    { id: 'nav-chat-hub', label: 'Chat Hub', href: '/chat-hub', icon: 'sparkles', visible: true, isExternal: false, openInNewTab: false },
     { id: 'nav-contact', label: 'Contact', href: '/contact', icon: 'mail', visible: true, isExternal: false, openInNewTab: false, isPrimaryCta: true },
   ],
   sections: [
@@ -1287,18 +1288,37 @@ export function normalizeVisualConfig(input: unknown): VisualSiteConfig {
       }
       return normalized;
     })(),
-    navItems: Array.isArray(raw.navItems) && raw.navItems.length > 0
-      ? raw.navItems.slice(0, 12).map((item, idx) => ({
-          id: typeof item?.id === 'string' && item.id.trim() ? item.id.slice(0, 60) : `nav-${idx}`,
-          label: typeof item?.label === 'string' && item.label.trim() ? item.label.slice(0, 40) : 'Link',
-          href: sanitizeVisualHref(item?.href, '/'),
-          icon: (item?.icon || 'none') as VisualIconName,
-          visible: item?.visible !== false,
-          isExternal: Boolean(item?.isExternal),
-          openInNewTab: Boolean(item?.openInNewTab),
-          isPrimaryCta: Boolean(item?.isPrimaryCta),
-        }))
-      : base.navItems,
+    navItems: (() => {
+      const normalized = Array.isArray(raw.navItems) && raw.navItems.length > 0
+        ? raw.navItems.slice(0, 12).map((item, idx) => ({
+            id: typeof item?.id === 'string' && item.id.trim() ? item.id.slice(0, 60) : `nav-${idx}`,
+            label: typeof item?.label === 'string' && item.label.trim() ? item.label.slice(0, 40) : 'Link',
+            href: sanitizeVisualHref(item?.href, '/'),
+            icon: (item?.icon || 'none') as VisualIconName,
+            visible: item?.visible !== false,
+            isExternal: Boolean(item?.isExternal),
+            openInNewTab: Boolean(item?.openInNewTab),
+            isPrimaryCta: Boolean(item?.isPrimaryCta),
+          }))
+        : base.navItems;
+      if (!normalized.some((i) => i.href === '/chat-hub' || i.id === 'nav-chat-hub')) {
+        const chatItem: VisualNavItemConfig = {
+          id: 'nav-chat-hub',
+          label: 'Chat Hub',
+          href: '/chat-hub',
+          icon: 'sparkles',
+          visible: true,
+          isExternal: false,
+          openInNewTab: false,
+        };
+        const ctaIdx = normalized.findIndex((i) => i.isPrimaryCta);
+        if (ctaIdx >= 0) {
+          return [...normalized.slice(0, ctaIdx), chatItem, ...normalized.slice(ctaIdx)];
+        }
+        return [...normalized, chatItem];
+      }
+      return normalized;
+    })(),
     sections: Array.isArray(raw.sections) && raw.sections.length > 0
       ? raw.sections.slice(0, 24).map((sec, idx) => ({
           id: typeof sec?.id === 'string' && sec.id.trim() ? sec.id.slice(0, 64) : `sec-${idx}`,

@@ -34,7 +34,12 @@ import {
   type MediaAssetRecord,
   type AiUpdateRecord,
   type AiUpdateTargetType,
+  type SubscriptionPlanRecord,
+  type MemberSubscriptionRecord,
+  type ChatChannelRecord,
+  type ChatMessageRecord,
 } from './types';
+import { DEFAULT_CHAT_CHANNELS, DEFAULT_SUBSCRIPTION_PLANS } from './chatAndSubscriptions';
 import {
   DEFAULT_VISUAL_CONFIG,
   parseVisualConfigJson,
@@ -1622,5 +1627,343 @@ export async function adminApplyEntityPatch(params: {
     handleFirestoreError(err, OperationType.UPDATE, `${collectionName}/${params.entityId}`);
   }
 }
+
+/* ─── Subscriptions & Live RAMTi Chat Hub ───────────────────────────── */
+
+export async function listPublicSubscriptionPlans(): Promise<SubscriptionPlanRecord[]> {
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'subscription_plans'), orderBy('order', 'asc'), limit(20)),
+    );
+    const items = snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<SubscriptionPlanRecord, 'id'>) }))
+      .filter((p) => p.active);
+    return items.length > 0 ? items : DEFAULT_SUBSCRIPTION_PLANS;
+  } catch {
+    return DEFAULT_SUBSCRIPTION_PLANS;
+  }
+}
+
+export async function adminListSubscriptionPlans(): Promise<SubscriptionPlanRecord[]> {
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'subscription_plans'), orderBy('order', 'asc'), limit(20)),
+    );
+    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SubscriptionPlanRecord, 'id'>) }));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'subscription_plans');
+  }
+}
+
+export async function adminSaveSubscriptionPlan(
+  input: Omit<SubscriptionPlanRecord, 'id' | 'updatedBy' | 'updatedAt'> & { id?: string },
+  existingId?: string,
+): Promise<string> {
+  const current = actor();
+  const id = existingId || input.id || safeId('plan');
+  const payload = cleanPayload({
+    name: input.name.trim().slice(0, 100),
+    slug: slugify(input.slug || input.name),
+    tierKey: input.tierKey,
+    amountCents: Math.max(0, Math.round(input.amountCents)),
+    currency: input.currency || 'USD',
+    billingInterval: input.billingInterval,
+    tagline: (input.tagline || '').slice(0, 240),
+    perks: (input.perks || []).slice(0, 12).map((p) => String(p).slice(0, 140)),
+    unlocksChatHub: Boolean(input.unlocksChatHub),
+    unlocksPrototypes: Boolean(input.unlocksPrototypes),
+    unlocksPioneerGuidance: Boolean(input.unlocksPioneerGuidance),
+    badgeLabel: (input.badgeLabel || '').slice(0, 60),
+    order: Math.max(0, Math.round(input.order)),
+    active: Boolean(input.active),
+    updatedBy: current.uid,
+    updatedAt: serverTimestamp(),
+  });
+
+  try {
+    await setDoc(doc(db, 'subscription_plans', id), payload, { merge: Boolean(existingId) });
+    await logActivity(existingId ? 'update' : 'create', 'subscription_plan', `Saved plan "${input.name}"`, id);
+    return id;
+  } catch (err) {
+    handleFirestoreError(
+      err,
+      existingId ? OperationType.UPDATE : OperationType.CREATE,
+      `subscription_plans/${id}`,
+    );
+  }
+}
+
+export async function adminDeleteSubscriptionPlan(id: string, name: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'subscription_plans', id));
+    await logActivity('delete', 'subscription_plan', `Deleted plan "${name}"`, id);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `subscription_plans/${id}`);
+  }
+}
+
+export async function getMyMemberSubscription(uid: string): Promise<MemberSubscriptionRecord | null> {
+  if (!uid) return null;
+  try {
+    const snap = await getDoc(doc(db, 'member_subscriptions', uid));
+    if (!snap.exists()) return null;
+    return { id: snap.id, ...(snap.data() as Omit<MemberSubscriptionRecord, 'id'>) };
+  } catch {
+    return null;
+  }
+}
+
+export async function saveSelfMemberSubscription(
+  uid: string,
+  email: string,
+  input: Omit<MemberSubscriptionRecord, 'id' | 'uid' | 'email' | 'createdAt' | 'updatedAt'>,
+  isExisting: boolean,
+): Promise<void> {
+  const payload = cleanPayload({
+    uid,
+    email: email.trim().toLowerCase().slice(0, 160),
+    registeredDisplayName: input.registeredDisplayName.trim().slice(0, 80),
+    softwareProduct: (input.softwareProduct || '').slice(0, 120),
+    softwareLicenseRef: (input.softwareLicenseRef || '').slice(0, 80),
+    specialty: (input.specialty || '').slice(0, 140),
+    planKey: input.planKey,
+    memberRole: input.memberRole,
+    status: input.status,
+    amountPaidCents: Math.max(0, Math.round(input.amountPaidCents)),
+    currency: input.currency || 'USD',
+    chatEnabled: Boolean(input.chatEnabled),
+    prototypeAccess: Boolean(input.prototypeAccess),
+    freeTierUpdatesOptIn: Boolean(input.freeTierUpdatesOptIn),
+    receiptRef: input.receiptRef ? input.receiptRef.slice(0, 128) : undefined,
+    updatedAt: serverTimestamp(),
+  });
+
+  try {
+    if (isExisting) {
+      await updateDoc(doc(db, 'member_subscriptions', uid), payload);
+    } else {
+      await setDoc(doc(db, 'member_subscriptions', uid), {
+        ...payload,
+        createdAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(
+      err,
+      isExisting ? OperationType.UPDATE : OperationType.CREATE,
+      `member_subscriptions/${uid}`,
+    );
+  }
+}
+
+export async function adminListMemberSubscriptions(): Promise<MemberSubscriptionRecord[]> {
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'member_subscriptions'), orderBy('updatedAt', 'desc'), limit(200)),
+    );
+    return snap.docs.map((d) => ({
+      id: d.id,
+      ...(d.data() as Omit<MemberSubscriptionRecord, 'id'>),
+    }));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'member_subscriptions');
+  }
+}
+
+export async function adminSaveMemberSubscription(
+  input: Omit<MemberSubscriptionRecord, 'id' | 'createdAt' | 'updatedAt'>,
+  isExisting: boolean,
+): Promise<void> {
+  const uid = input.uid.trim();
+  const payload = cleanPayload({
+    uid,
+    email: input.email.trim().toLowerCase().slice(0, 160),
+    registeredDisplayName: input.registeredDisplayName.trim().slice(0, 80),
+    softwareProduct: (input.softwareProduct || '').slice(0, 120),
+    softwareLicenseRef: (input.softwareLicenseRef || '').slice(0, 80),
+    specialty: (input.specialty || '').slice(0, 140),
+    planKey: input.planKey,
+    memberRole: input.memberRole,
+    status: input.status,
+    amountPaidCents: Math.max(0, Math.round(input.amountPaidCents)),
+    currency: input.currency || 'USD',
+    chatEnabled: Boolean(input.chatEnabled),
+    prototypeAccess: Boolean(input.prototypeAccess),
+    freeTierUpdatesOptIn: Boolean(input.freeTierUpdatesOptIn),
+    receiptRef: input.receiptRef ? input.receiptRef.slice(0, 128) : undefined,
+    updatedAt: serverTimestamp(),
+  });
+
+  try {
+    if (isExisting) {
+      await updateDoc(doc(db, 'member_subscriptions', uid), payload);
+    } else {
+      await setDoc(doc(db, 'member_subscriptions', uid), {
+        ...payload,
+        createdAt: serverTimestamp(),
+      });
+    }
+    await logActivity(
+      isExisting ? 'update' : 'create',
+      'member_subscription',
+      `Updated member "${input.registeredDisplayName}" (${input.memberRole})`,
+      uid,
+    );
+  } catch (err) {
+    handleFirestoreError(
+      err,
+      isExisting ? OperationType.UPDATE : OperationType.CREATE,
+      `member_subscriptions/${uid}`,
+    );
+  }
+}
+
+export async function adminDeleteMemberSubscription(uid: string, name: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'member_subscriptions', uid));
+    await logActivity('delete', 'member_subscription', `Removed member subscription "${name}"`, uid);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `member_subscriptions/${uid}`);
+  }
+}
+
+export async function listChatChannels(): Promise<ChatChannelRecord[]> {
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'chat_channels'), orderBy('order', 'asc'), limit(30)),
+    );
+    const items = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ChatChannelRecord, 'id'>) }));
+    return items.length > 0 ? items : DEFAULT_CHAT_CHANNELS;
+  } catch {
+    return DEFAULT_CHAT_CHANNELS;
+  }
+}
+
+export async function adminSaveChatChannel(
+  input: Omit<ChatChannelRecord, 'id' | 'createdBy' | 'updatedAt'> & { id?: string },
+  existingId?: string,
+): Promise<string> {
+  const current = actor();
+  const id = existingId || input.id || safeId('chan');
+  const payload = cleanPayload({
+    slug: slugify(input.slug || input.name),
+    name: input.name.trim().slice(0, 100),
+    description: (input.description || '').slice(0, 300),
+    accessLevel: input.accessLevel,
+    order: Math.max(0, Math.round(input.order)),
+    updatedAt: serverTimestamp(),
+  });
+
+  try {
+    if (existingId) {
+      await updateDoc(doc(db, 'chat_channels', id), payload);
+    } else {
+      await setDoc(doc(db, 'chat_channels', id), {
+        ...payload,
+        createdBy: current.uid,
+      });
+    }
+    await logActivity(existingId ? 'update' : 'create', 'chat_channel', `Saved chat channel "${input.name}"`, id);
+    return id;
+  } catch (err) {
+    handleFirestoreError(
+      err,
+      existingId ? OperationType.UPDATE : OperationType.CREATE,
+      `chat_channels/${id}`,
+    );
+  }
+}
+
+export async function adminDeleteChatChannel(id: string, name: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'chat_channels', id));
+    await logActivity('delete', 'chat_channel', `Deleted chat channel "${name}"`, id);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `chat_channels/${id}`);
+  }
+}
+
+export async function listChatMessages(channelId: string, maxRows = 60): Promise<ChatMessageRecord[]> {
+  try {
+    const snap = await getDocs(
+      query(
+        collection(db, 'chat_messages'),
+        where('channelId', '==', channelId),
+        orderBy('createdAt', 'asc'),
+        limit(maxRows),
+      ),
+    );
+    return snap.docs.map((d) => ({
+      id: d.id,
+      ...(d.data() as Omit<ChatMessageRecord, 'id'>),
+    }));
+  } catch {
+    return [];
+  }
+}
+
+export async function postChatMessageToFirestore(
+  input: Omit<ChatMessageRecord, 'createdAt'>,
+): Promise<void> {
+  const id = input.id || safeId('msg');
+  const payload = cleanPayload({
+    channelId: input.channelId.slice(0, 128),
+    senderUid: input.senderUid.slice(0, 128),
+    senderDisplayName: input.senderDisplayName.trim().slice(0, 80),
+    senderRole: input.senderRole,
+    senderBadge: input.senderBadge ? input.senderBadge.slice(0, 60) : undefined,
+    softwareTag: input.softwareTag ? input.softwareTag.slice(0, 100) : undefined,
+    body: input.body.trim().slice(0, 2000),
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await setDoc(doc(db, 'chat_messages', id), payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `chat_messages/${id}`);
+  }
+}
+
+export async function adminDeleteChatMessage(id: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'chat_messages', id));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `chat_messages/${id}`);
+  }
+}
+
+export async function adminSeedChatAndSubscriptionDefaults(): Promise<{ plans: number; channels: number }> {
+  const current = actor();
+  if (current.uid === 'anonymous') throw new Error('Authentication required.');
+  const batch = writeBatch(db);
+  for (const plan of DEFAULT_SUBSCRIPTION_PLANS) {
+    const { id, ...rest } = plan;
+    batch.set(
+      doc(db, 'subscription_plans', id),
+      cleanPayload({
+        ...rest,
+        updatedBy: current.uid,
+        updatedAt: serverTimestamp(),
+      }),
+      { merge: true },
+    );
+  }
+  for (const ch of DEFAULT_CHAT_CHANNELS) {
+    const { id, ...rest } = ch;
+    batch.set(
+      doc(db, 'chat_channels', id),
+      cleanPayload({
+        ...rest,
+        createdBy: current.uid,
+        updatedAt: serverTimestamp(),
+      }),
+      { merge: true },
+    );
+  }
+  await batch.commit();
+  await logActivity('seed', 'chat_hub', 'Initialized default subscription plans and RAMTi Chat Hub channels');
+  return { plans: DEFAULT_SUBSCRIPTION_PLANS.length, channels: DEFAULT_CHAT_CHANNELS.length };
+}
+
 
 

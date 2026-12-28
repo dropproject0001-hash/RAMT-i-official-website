@@ -23,6 +23,8 @@ import {
   Paintbrush,
   RefreshCw,
   ShieldCheck,
+  Presentation,
+  MessageSquare,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useOptionalGoogleDrive } from '../contexts/GoogleDriveContext';
@@ -32,6 +34,7 @@ import { formatBytes } from '../lib/types';
 export type AdminSection =
   | 'overview'
   | 'ai-updates'
+  | 'workspace'
   | 'projects'
   | 'innovations'
   | 'categories'
@@ -41,6 +44,7 @@ export type AdminSection =
   | 'documents'
   | 'media'
   | 'content'
+  | 'chat-hub'
   | 'users'
   | 'inquiries'
   | 'logs'
@@ -55,6 +59,7 @@ export const ADMIN_NAV_ITEMS: Array<{
 }> = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard, group: 'Headquarters' },
   { id: 'ai-updates', label: 'AI Update Center', icon: ShieldCheck, group: 'Headquarters' },
+  { id: 'workspace', label: 'Workspace Studio', icon: Presentation, group: 'Headquarters' },
   { id: 'projects', label: 'Projects', icon: FolderKanban, group: 'Portfolio' },
   { id: 'innovations', label: 'Innovations', icon: Sparkles, group: 'Portfolio' },
   { id: 'categories', label: 'Categories', icon: Tags, group: 'Portfolio' },
@@ -64,6 +69,7 @@ export const ADMIN_NAV_ITEMS: Array<{
   { id: 'updates', label: 'Updates & Journal', icon: Newspaper, group: 'Publishing' },
   { id: 'documents', label: 'Documents Vault', icon: FileLock2, group: 'Publishing' },
   { id: 'content', label: 'Website Content', icon: Globe, group: 'Publishing' },
+  { id: 'chat-hub', label: 'Chat & Tiers', icon: MessageSquare, group: 'Operations' },
   { id: 'inquiries', label: 'Inquiries Inbox', icon: Inbox, group: 'Operations' },
   { id: 'users', label: 'Users & Access', icon: Users, group: 'Operations' },
   { id: 'logs', label: 'Activity Logs', icon: History, group: 'Operations' },

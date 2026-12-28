@@ -15,6 +15,7 @@ import { GalleryPage } from './pages/public/GalleryPage';
 import { UpdatesPage } from './pages/public/UpdatesPage';
 import { AboutPage } from './pages/public/AboutPage';
 import { ContactPage } from './pages/public/ContactPage';
+import { ChatHubPage } from './pages/public/ChatHubPage';
 import { AdminLoginPage } from './pages/admin/AdminLoginPage';
 import { AdminDashboardPage } from './pages/admin/AdminDashboardPage';
 import { AdminVisualEditor } from './pages/admin/AdminVisualEditor';
@@ -40,6 +41,8 @@ export default function App() {
                   <Route path="/updates" element={<UpdatesPage />} />
                   <Route path="/about" element={<AboutPage />} />
                   <Route path="/contact" element={<ContactPage />} />
+                  <Route path="/chat-hub" element={<ChatHubPage />} />
+                  <Route path="/subscribe" element={<ChatHubPage />} />
                 </Route>
 
                 {/* Environment A — Private Admin Headquarters */}

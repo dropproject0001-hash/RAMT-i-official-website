@@ -14,6 +14,7 @@ import {
   type VisualButtonStyle,
   type VisualButtonHover,
 } from '../../lib/visualConfig';
+import { THEME_PALETTES } from '../../lib/themePalettes';
 
 interface ThemePanelProps {
   config: VisualSiteConfig;
@@ -98,6 +99,46 @@ export const ThemePanel: React.FC<ThemePanelProps> = ({
                   </span>
                 </div>
                 <p className="mt-1 text-[11px] text-[#93A0B4] leading-snug">{preset.description}</p>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Cleanroom Light Mode Palettes */}
+      <div>
+        <div className="text-[11px] font-semibold uppercase tracking-wider text-[#6E7C91] mb-2.5">
+          Cleanroom Light Mode Palettes (4 Choices)
+        </div>
+        <div className="grid grid-cols-2 gap-2">
+          {THEME_PALETTES.map((p) => {
+            const lightTokens = p.light;
+            const active = config.presetName === `${p.name} (Light)`;
+            return (
+              <button
+                key={`light-${p.id}`}
+                type="button"
+                onClick={() => onChangeTheme(lightTokens, `${p.name} (Light)`)}
+                className={`rounded-lg border p-2 text-left transition-colors ${
+                  active
+                    ? 'border-sky-400 bg-sky-500/10'
+                    : 'border-[#252D3C] bg-[#0B0E14] hover:border-[#3A465C]'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-1 mb-1">
+                  <span className="text-[11px] font-semibold text-[#F1F5FA] truncate">{p.name}</span>
+                  <span className="flex items-center -space-x-1 shrink-0">
+                    <span
+                      className="h-2.5 w-2.5 rounded-full border border-black/20"
+                      style={{ backgroundColor: lightTokens.primaryColor }}
+                    />
+                    <span
+                      className="h-2.5 w-2.5 rounded-full border border-black/20"
+                      style={{ backgroundColor: lightTokens.secondaryColor }}
+                    />
+                  </span>
+                </div>
+                <p className="text-[10px] text-[#93A0B4] truncate">{p.lightSubtitle}</p>
               </button>
             );
           })}

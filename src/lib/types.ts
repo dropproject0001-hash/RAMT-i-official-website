@@ -301,6 +301,93 @@ export interface AiUpdateRecord {
   updatedAt?: unknown;
 }
 
+export type SubscriptionTierKey = 'free_updates' | 'supporter' | 'pro_software' | 'workshop_sponsor';
+export type SubscriptionInterval = 'free' | 'monthly' | 'yearly' | 'one_time';
+export type ChatMemberRole =
+  | 'owner'
+  | 'team_panel'
+  | 'pioneer_technician'
+  | 'pro_member'
+  | 'donator'
+  | 'subscriber'
+  | 'member';
+export type ChatChannelAccess = 'all_subscribers' | 'pro_and_donators' | 'team_and_pioneers';
+
+export interface SubscriptionPlanRecord {
+  id: string;
+  name: string;
+  slug: string;
+  tierKey: SubscriptionTierKey;
+  amountCents: number;
+  currency: 'USD' | 'PHP';
+  billingInterval: SubscriptionInterval;
+  tagline?: string;
+  perks?: string[];
+  unlocksChatHub: boolean;
+  unlocksPrototypes: boolean;
+  unlocksPioneerGuidance: boolean;
+  badgeLabel?: string;
+  order: number;
+  active: boolean;
+  updatedBy: string;
+  updatedAt?: unknown;
+}
+
+export interface MemberSubscriptionRecord {
+  id: string;
+  uid: string;
+  email: string;
+  registeredDisplayName: string;
+  softwareProduct?: string;
+  softwareLicenseRef?: string;
+  specialty?: string;
+  planKey: SubscriptionTierKey;
+  memberRole: ChatMemberRole;
+  status: 'active' | 'pending' | 'suspended';
+  amountPaidCents: number;
+  currency: 'USD' | 'PHP';
+  chatEnabled: boolean;
+  prototypeAccess: boolean;
+  freeTierUpdatesOptIn: boolean;
+  receiptRef?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface ChatChannelRecord {
+  id: string;
+  slug: string;
+  name: string;
+  description?: string;
+  accessLevel: ChatChannelAccess;
+  order: number;
+  createdBy: string;
+  updatedAt?: unknown;
+}
+
+export interface ChatMessageRecord {
+  id: string;
+  channelId: string;
+  senderUid: string;
+  senderDisplayName: string;
+  senderRole: ChatMemberRole;
+  senderBadge?: string;
+  softwareTag?: string;
+  body: string;
+  createdAt?: unknown;
+  clientTempId?: string;
+}
+
+export interface OnlineChatMember {
+  uid: string;
+  registeredDisplayName: string;
+  memberRole: ChatMemberRole;
+  badgeLabel: string;
+  softwareProduct?: string;
+  specialty?: string;
+  channelId: string;
+}
+
 export function slugify(input: string): string {
   return input
     .toLowerCase()

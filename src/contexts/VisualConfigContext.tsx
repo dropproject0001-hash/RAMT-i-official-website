@@ -31,7 +31,7 @@ const VisualConfigContext = createContext<VisualConfigContextValue>({
 });
 
 export const VisualConfigProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { isLight } = useTheme();
+  const { activeTokens } = useTheme();
   const [config, setConfig] = useState<VisualSiteConfig>(DEFAULT_VISUAL_CONFIG);
   const [revisionNumber, setRevisionNumber] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -52,21 +52,20 @@ export const VisualConfigProvider: React.FC<{ children: React.ReactNode }> = ({ 
   }, [reloadPublished]);
 
   const effectiveConfig = useMemo<VisualSiteConfig>(() => {
-    if (!isLight) return config;
     return {
       ...config,
       theme: {
         ...config.theme,
-        primaryColor: HIGH_CONTRAST_LIGHT_TOKENS.primaryColor,
-        secondaryColor: HIGH_CONTRAST_LIGHT_TOKENS.secondaryColor,
-        bgBase: HIGH_CONTRAST_LIGHT_TOKENS.bgBase,
-        surfaceColor: HIGH_CONTRAST_LIGHT_TOKENS.surfaceColor,
-        borderColor: HIGH_CONTRAST_LIGHT_TOKENS.borderColor,
-        textPrimary: HIGH_CONTRAST_LIGHT_TOKENS.textPrimary,
-        textSecondary: HIGH_CONTRAST_LIGHT_TOKENS.textSecondary,
+        primaryColor: activeTokens.primaryColor,
+        secondaryColor: activeTokens.secondaryColor,
+        bgBase: activeTokens.bgBase,
+        surfaceColor: activeTokens.surfaceColor,
+        borderColor: activeTokens.borderColor,
+        textPrimary: activeTokens.textPrimary,
+        textSecondary: activeTokens.textSecondary,
       },
     };
-  }, [config, isLight]);
+  }, [config, activeTokens]);
 
   // Apply active published CSS custom properties to document root synchronously before paint
   useLayoutEffect(() => {
@@ -77,7 +76,15 @@ export const VisualConfigProvider: React.FC<{ children: React.ReactNode }> = ({ 
         root.style.setProperty(key, val);
       }
     }
-  }, [effectiveConfig]);
+    // Also synchronize foundational canvas tokens with active theme
+    root.style.setProperty('--bg-canvas', effectiveConfig.theme.bgBase);
+    root.style.setProperty('--bg-surface', effectiveConfig.theme.surfaceColor);
+    root.style.setProperty('--bg-elevated', activeTokens.elevatedColor);
+    root.style.setProperty('--border-subtle', effectiveConfig.theme.borderColor);
+    root.style.setProperty('--text-primary', effectiveConfig.theme.textPrimary);
+    root.style.setProperty('--text-secondary', effectiveConfig.theme.textSecondary);
+    root.style.setProperty('--accent-electric', effectiveConfig.theme.primaryColor);
+  }, [effectiveConfig, activeTokens]);
 
   const value = useMemo<VisualConfigContextValue>(
     () => ({

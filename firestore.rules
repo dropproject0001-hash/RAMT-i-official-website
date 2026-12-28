@@ -347,6 +347,74 @@ service cloud.firestore {
         && d.updatedAt is timestamp;
     }
 
+    function isValidSubscriptionPlan(d) {
+      return d.keys().hasAll(['name', 'slug', 'tierKey', 'amountCents', 'currency', 'billingInterval', 'unlocksChatHub', 'unlocksPrototypes', 'unlocksPioneerGuidance', 'order', 'active', 'updatedBy', 'updatedAt'])
+        && d.keys().hasOnly(['name', 'slug', 'tierKey', 'amountCents', 'currency', 'billingInterval', 'tagline', 'perks', 'unlocksChatHub', 'unlocksPrototypes', 'unlocksPioneerGuidance', 'badgeLabel', 'order', 'active', 'updatedBy', 'updatedAt'])
+        && d.name is string && d.name.size() >= 1 && d.name.size() <= 100
+        && isSlug(d.slug)
+        && d.tierKey in ['free_updates', 'supporter', 'pro_software', 'workshop_sponsor']
+        && d.amountCents is int && d.amountCents >= 0 && d.amountCents <= 10000000
+        && d.currency in ['USD', 'PHP']
+        && d.billingInterval in ['free', 'monthly', 'yearly', 'one_time']
+        && isOptString(d, 'tagline', 240)
+        && isOptList(d, 'perks', 12)
+        && d.unlocksChatHub is bool
+        && d.unlocksPrototypes is bool
+        && d.unlocksPioneerGuidance is bool
+        && isOptString(d, 'badgeLabel', 60)
+        && d.order is int && d.order >= 0 && d.order <= 1000
+        && d.active is bool
+        && d.updatedBy is string && d.updatedBy.size() <= 128
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidMemberSubscription(d) {
+      return d.keys().hasAll(['uid', 'email', 'registeredDisplayName', 'planKey', 'memberRole', 'status', 'amountPaidCents', 'currency', 'chatEnabled', 'prototypeAccess', 'freeTierUpdatesOptIn', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['uid', 'email', 'registeredDisplayName', 'softwareProduct', 'softwareLicenseRef', 'specialty', 'planKey', 'memberRole', 'status', 'amountPaidCents', 'currency', 'chatEnabled', 'prototypeAccess', 'freeTierUpdatesOptIn', 'receiptRef', 'createdAt', 'updatedAt'])
+        && isValidId(d.uid)
+        && isValidEmail(d.email)
+        && d.registeredDisplayName is string && d.registeredDisplayName.size() >= 2 && d.registeredDisplayName.size() <= 80
+        && isOptString(d, 'softwareProduct', 120)
+        && isOptString(d, 'softwareLicenseRef', 80)
+        && isOptString(d, 'specialty', 140)
+        && d.planKey in ['free_updates', 'supporter', 'pro_software', 'workshop_sponsor']
+        && d.memberRole in ['owner', 'team_panel', 'pioneer_technician', 'pro_member', 'donator', 'subscriber', 'member']
+        && d.status in ['active', 'pending', 'suspended']
+        && d.amountPaidCents is int && d.amountPaidCents >= 0 && d.amountPaidCents <= 10000000
+        && d.currency in ['USD', 'PHP']
+        && d.chatEnabled is bool
+        && d.prototypeAccess is bool
+        && d.freeTierUpdatesOptIn is bool
+        && isOptString(d, 'receiptRef', 128)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidChatChannel(d) {
+      return d.keys().hasAll(['slug', 'name', 'accessLevel', 'order', 'createdBy', 'updatedAt'])
+        && d.keys().hasOnly(['slug', 'name', 'description', 'accessLevel', 'order', 'createdBy', 'updatedAt'])
+        && isSlug(d.slug)
+        && d.name is string && d.name.size() >= 1 && d.name.size() <= 100
+        && isOptString(d, 'description', 300)
+        && d.accessLevel in ['all_subscribers', 'pro_and_donators', 'team_and_pioneers']
+        && d.order is int && d.order >= 0 && d.order <= 1000
+        && d.createdBy is string && d.createdBy.size() <= 128
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidChatMessage(d) {
+      return d.keys().hasAll(['channelId', 'senderUid', 'senderDisplayName', 'senderRole', 'body', 'createdAt'])
+        && d.keys().hasOnly(['channelId', 'senderUid', 'senderDisplayName', 'senderRole', 'senderBadge', 'softwareTag', 'body', 'createdAt'])
+        && isValidId(d.channelId)
+        && d.senderUid is string && d.senderUid.size() >= 1 && d.senderUid.size() <= 128
+        && d.senderDisplayName is string && d.senderDisplayName.size() >= 1 && d.senderDisplayName.size() <= 80
+        && d.senderRole in ['owner', 'team_panel', 'pioneer_technician', 'pro_member', 'donator', 'subscriber', 'member']
+        && isOptString(d, 'senderBadge', 60)
+        && isOptString(d, 'softwareTag', 100)
+        && d.body is string && d.body.size() >= 1 && d.body.size() <= 2000
+        && d.createdAt is timestamp;
+    }
+
     // ─── Collection Rules ────────────────────────────────────────────
     match /admins/{uid} {
       allow get: if isValidId(uid) && isVerified() && (request.auth.uid == uid || isSuperAdmin());
@@ -606,6 +674,90 @@ service cloud.firestore {
         && incoming().updatedBy == request.auth.uid
         && incoming().updatedAt == request.time;
       allow delete: if isValidId(recordId) && isSuperAdmin();
+    }
+
+    match /subscription_plans/{planId} {
+      allow get: if isValidId(planId);
+      allow list: if true;
+      allow create: if isValidId(planId) && isSuperAdmin() && isValidSubscriptionPlan(incoming())
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(planId) && isSuperAdmin() && isValidSubscriptionPlan(incoming())
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(planId) && isSuperAdmin();
+    }
+
+    match /member_subscriptions/{uid} {
+      allow get: if isValidId(uid) && isVerified() && (request.auth.uid == uid || isSuperAdmin());
+      allow list: if isSuperAdmin();
+      allow create: if isValidId(uid) && isValidMemberSubscription(incoming())
+        && incoming().uid == uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isSuperAdmin() ||
+          (
+            isVerified() &&
+            request.auth.uid == uid &&
+            incoming().email == request.auth.token.email &&
+            incoming().memberRole in ['pro_member', 'donator', 'subscriber', 'member'] &&
+            (
+              incoming().planKey == 'free_updates' ||
+              ('receiptRef' in incoming() && incoming().receiptRef is string && incoming().receiptRef.matches('^ramti_sub_[a-zA-Z0-9_\\-]+$'))
+            )
+          )
+        );
+      allow update: if isValidId(uid) && isValidMemberSubscription(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isSuperAdmin() ||
+          (
+            isVerified() &&
+            request.auth.uid == uid &&
+            incoming().email == existing().email &&
+            incoming().memberRole in ['pro_member', 'donator', 'subscriber', 'member'] &&
+            existing().memberRole in ['pro_member', 'donator', 'subscriber', 'member'] &&
+            (
+              incoming().planKey == existing().planKey ||
+              ('receiptRef' in incoming() && incoming().receiptRef is string && incoming().receiptRef.matches('^ramti_sub_[a-zA-Z0-9_\\-]+$'))
+            )
+          )
+        );
+      allow delete: if isValidId(uid) && isSuperAdmin();
+    }
+
+    match /chat_channels/{channelId} {
+      allow get: if isValidId(channelId) && isVerified();
+      allow list: if isVerified();
+      allow create: if isValidId(channelId) && isSuperAdmin() && isValidChatChannel(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(channelId) && isSuperAdmin() && isValidChatChannel(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(channelId) && isSuperAdmin();
+    }
+
+    match /chat_messages/{messageId} {
+      allow get: if isValidId(messageId) && isVerified();
+      allow list: if isVerified();
+      allow create: if isValidId(messageId) && isVerified() && isValidChatMessage(incoming())
+        && incoming().senderUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && (
+          isSuperAdmin() ||
+          (
+            incoming().senderRole in ['pro_member', 'donator', 'subscriber', 'member'] &&
+            exists(/databases/$(database)/documents/member_subscriptions/$(request.auth.uid)) &&
+            get(/databases/$(database)/documents/member_subscriptions/$(request.auth.uid)).data.chatEnabled == true &&
+            get(/databases/$(database)/documents/member_subscriptions/$(request.auth.uid)).data.status == 'active'
+          )
+        );
+      allow update: if false;
+      allow delete: if isValidId(messageId) && isSuperAdmin();
     }
   }
 }

@@ -1,16 +1,25 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import {
+  DEFAULT_PALETTE_ID,
+  readStoredPalette,
+  resolvePaletteTokens,
+  writeStoredPalette,
+  type PaletteThemeTokens,
+  type ThemePaletteId,
+} from '../lib/themePalettes';
 
 export type ThemeMode = 'dark' | 'light';
 
 const THEME_STORAGE_KEY = 'ramti_theme_mode_v1';
 
+// Backwards-compatible export mapping to the default light palette
 export const HIGH_CONTRAST_LIGHT_TOKENS = {
-  primaryColor: '#0B5ED7',
-  secondaryColor: '#0369A1',
-  bgBase: '#F4F7FB',
+  primaryColor: '#0284C7',
+  secondaryColor: '#0EA5E9',
+  bgBase: '#F8FAFC',
   surfaceColor: '#FFFFFF',
-  elevatedColor: '#EBF1F8',
-  borderColor: '#C5D2E3',
+  elevatedColor: '#F1F5F9',
+  borderColor: '#CBD5E1',
   textPrimary: '#0F172A',
   textSecondary: '#334155',
 } as const;
@@ -26,22 +35,29 @@ function readInitialTheme(): ThemeMode {
   }
 }
 
-interface ThemeContextValue {
+export interface ThemeContextValue {
   themeMode: ThemeMode;
   isLight: boolean;
+  paletteId: ThemePaletteId;
+  activeTokens: PaletteThemeTokens;
   setThemeMode: (mode: ThemeMode) => void;
   toggleTheme: () => void;
+  setPaletteId: (id: ThemePaletteId) => void;
 }
 
 const ThemeContext = createContext<ThemeContextValue>({
   themeMode: 'dark',
   isLight: false,
+  paletteId: DEFAULT_PALETTE_ID,
+  activeTokens: resolvePaletteTokens('dark', DEFAULT_PALETTE_ID),
   setThemeMode: () => {},
   toggleTheme: () => {},
+  setPaletteId: () => {},
 });
 
 export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [themeMode, setThemeModeState] = useState<ThemeMode>(readInitialTheme);
+  const [paletteId, setPaletteIdState] = useState<ThemePaletteId>(readStoredPalette);
 
   const setThemeMode = useCallback((mode: ThemeMode) => {
     setThemeModeState(mode);
@@ -64,22 +80,35 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     });
   }, []);
 
+  const setPaletteId = useCallback((id: ThemePaletteId) => {
+    setPaletteIdState(id);
+    writeStoredPalette(id);
+  }, []);
+
+  const activeTokens = useMemo<PaletteThemeTokens>(() => {
+    return resolvePaletteTokens(themeMode, paletteId);
+  }, [themeMode, paletteId]);
+
   useEffect(() => {
     const root = document.documentElement;
     root.classList.remove('dark', 'light');
     root.classList.add(themeMode);
     root.dataset.theme = themeMode;
+    root.dataset.palette = paletteId;
     root.style.colorScheme = themeMode;
-  }, [themeMode]);
+  }, [themeMode, paletteId]);
 
   const value = useMemo<ThemeContextValue>(
     () => ({
       themeMode,
       isLight: themeMode === 'light',
+      paletteId,
+      activeTokens,
       setThemeMode,
       toggleTheme,
+      setPaletteId,
     }),
-    [themeMode, setThemeMode, toggleTheme],
+    [themeMode, paletteId, activeTokens, setThemeMode, toggleTheme, setPaletteId],
   );
 
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
@@ -88,3 +117,4 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 export function useTheme(): ThemeContextValue {
   return useContext(ThemeContext);
 }
+
