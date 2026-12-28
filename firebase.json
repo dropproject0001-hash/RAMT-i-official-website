@@ -1,0 +1,9 @@
+{
+  "firestore": {
+    "database": "ai-studio-officiallywebsit-1878520a-164d-4862-80fd-f2c113e37a24",
+    "rules": "firestore.rules"
+  },
+  "storage": {
+    "rules": "storage.rules"
+  }
+}

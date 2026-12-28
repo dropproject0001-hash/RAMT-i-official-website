@@ -1,0 +1,8 @@
+{
+  "name": "OFFICIALLY WEBSITE",
+  "description": "Website for RAMT-innovations",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

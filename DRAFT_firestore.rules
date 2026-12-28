@@ -1,0 +1,517 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ─── Global Helpers ──────────────────────────────────────────────
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+    function isSignedIn() { return request.auth != null; }
+    function isVerified() { return isSignedIn() && request.auth.token.email_verified == true; }
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+    function isOptString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+    function isOptList(data, key, maxLen) {
+      return !(key in data) || (data[key] is list && data[key].size() <= maxLen);
+    }
+    function isOptInt(data, key) {
+      return !(key in data) || data[key] is int;
+    }
+    function isSlug(s) {
+      return s is string && s.size() >= 1 && s.size() <= 140 && s.matches('^[a-z0-9\\-]+$');
+    }
+    function isValidEmail(s) {
+      return s is string && s.size() >= 5 && s.size() <= 160 && s.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$');
+    }
+    function isPubStatus(s) {
+      return s in ['draft', 'private', 'published', 'archived'];
+    }
+    function isSuperAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'dropproject0001@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // ─── Validation Blueprints ───────────────────────────────────────
+    function isValidAdmin(d) {
+      return d.keys().hasAll(['uid', 'email', 'role', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'createdAt', 'updatedAt'])
+        && d.uid is string && d.uid.size() >= 1 && d.uid.size() <= 128
+        && isValidEmail(d.email)
+        && isOptString(d, 'displayName', 120)
+        && d.role == 'super_admin'
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidUser(d) {
+      return d.keys().hasAll(['uid', 'email', 'displayName', 'role', 'status', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['uid', 'email', 'displayName', 'photoUrl', 'role', 'status', 'notes', 'createdAt', 'updatedAt'])
+        && d.uid is string && d.uid.size() >= 1 && d.uid.size() <= 128
+        && isValidEmail(d.email)
+        && d.displayName is string && d.displayName.size() >= 1 && d.displayName.size() <= 120
+        && isOptString(d, 'photoUrl', 600)
+        && d.role in ['super_admin', 'editor', 'viewer']
+        && d.status in ['active', 'suspended']
+        && isOptString(d, 'notes', 500)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidPermission(d) {
+      return d.keys().hasAll(['role', 'label', 'capabilities', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['role', 'label', 'description', 'capabilities', 'createdAt', 'updatedAt'])
+        && d.role in ['super_admin', 'editor', 'viewer']
+        && d.label is string && d.label.size() >= 1 && d.label.size() <= 100
+        && isOptString(d, 'description', 300)
+        && d.capabilities is list && d.capabilities.size() <= 20
+        && (d.capabilities.size() == 0 || d.capabilities[0] is string)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidCategory(d) {
+      return d.keys().hasAll(['name', 'slug', 'order', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['name', 'slug', 'description', 'coverUrl', 'logoUrl', 'order', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'])
+        && d.name is string && d.name.size() >= 1 && d.name.size() <= 120
+        && isSlug(d.slug)
+        && isOptString(d, 'description', 600)
+        && isOptString(d, 'coverUrl', 1000)
+        && isOptString(d, 'logoUrl', 1000)
+        && d.order is int && d.order >= 0 && d.order <= 10000
+        && d.createdBy is string && d.createdBy.size() <= 128
+        && d.updatedBy is string && d.updatedBy.size() <= 128
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidProject(d) {
+      return d.keys().hasAll(['title', 'slug', 'shortDescription', 'categoryId', 'categoryName', 'developmentStatus', 'publicationStatus', 'featured', 'innovationHighlight', 'order', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['title', 'slug', 'tagline', 'shortDescription', 'fullDescription', 'categoryId', 'categoryName', 'developmentStatus', 'publicationStatus', 'featured', 'innovationHighlight', 'versionLabel', 'year', 'logoUrl', 'bannerUrl', 'thumbnailUrl', 'objectives', 'features', 'specs', 'milestones', 'videos', 'internalNotes', 'order', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'])
+        && d.title is string && d.title.size() >= 1 && d.title.size() <= 140
+        && isSlug(d.slug)
+        && isOptString(d, 'tagline', 200)
+        && d.shortDescription is string && d.shortDescription.size() <= 400
+        && isOptString(d, 'fullDescription', 8000)
+        && d.categoryId is string && d.categoryId.size() <= 128
+        && d.categoryName is string && d.categoryName.size() <= 120
+        && d.developmentStatus in ['Concept', 'In Development', 'Active', 'Completed', 'Maintenance']
+        && isPubStatus(d.publicationStatus)
+        && d.featured is bool
+        && d.innovationHighlight is bool
+        && isOptString(d, 'versionLabel', 60)
+        && isOptString(d, 'year', 20)
+        && isOptString(d, 'logoUrl', 1000)
+        && isOptString(d, 'bannerUrl', 1000)
+        && isOptString(d, 'thumbnailUrl', 1000)
+        && isOptList(d, 'objectives', 20)
+        && isOptList(d, 'features', 30)
+        && isOptList(d, 'specs', 30)
+        && isOptList(d, 'milestones', 30)
+        && isOptList(d, 'videos', 8)
+        && isOptString(d, 'internalNotes', 3000)
+        && d.order is int && d.order >= 0 && d.order <= 10000
+        && d.createdBy is string && d.createdBy.size() <= 128
+        && d.updatedBy is string && d.updatedBy.size() <= 128
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidAlbum(d) {
+      return d.keys().hasAll(['title', 'projectId', 'visibility', 'publicationStatus', 'featured', 'photoCount', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['title', 'description', 'projectId', 'projectTitle', 'coverUrl', 'visibility', 'publicationStatus', 'featured', 'photoCount', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'])
+        && d.title is string && d.title.size() >= 1 && d.title.size() <= 140
+        && isOptString(d, 'description', 1000)
+        && d.projectId is string && d.projectId.size() <= 128
+        && isOptString(d, 'projectTitle', 140)
+        && isOptString(d, 'coverUrl', 1000)
+        && d.visibility in ['public', 'private']
+        && isPubStatus(d.publicationStatus)
+        && d.featured is bool
+        && d.photoCount is int && d.photoCount >= 0 && d.photoCount <= 10000
+        && d.createdBy is string && d.createdBy.size() <= 128
+        && d.updatedBy is string && d.updatedBy.size() <= 128
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidPhoto(d) {
+      return d.keys().hasAll(['albumId', 'projectId', 'url', 'order', 'visibility', 'publicationStatus', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['albumId', 'projectId', 'url', 'thumbnailUrl', 'storagePath', 'caption', 'altText', 'mimeType', 'sizeBytes', 'width', 'height', 'order', 'visibility', 'publicationStatus', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'])
+        && d.albumId is string && d.albumId.size() <= 128
+        && d.projectId is string && d.projectId.size() <= 128
+        && d.url is string && d.url.size() >= 1 && d.url.size() <= 1000
+        && isOptString(d, 'thumbnailUrl', 1000)
+        && isOptString(d, 'storagePath', 500)
+        && isOptString(d, 'caption', 400)
+        && isOptString(d, 'altText', 240)
+        && isOptString(d, 'mimeType', 80)
+        && isOptInt(d, 'sizeBytes')
+        && isOptInt(d, 'width')
+        && isOptInt(d, 'height')
+        && d.order is int && d.order >= 0 && d.order <= 10000
+        && d.visibility in ['public', 'private']
+        && isPubStatus(d.publicationStatus)
+        && d.createdBy is string && d.createdBy.size() <= 128
+        && d.updatedBy is string && d.updatedBy.size() <= 128
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidUpdate(d) {
+      return d.keys().hasAll(['title', 'projectId', 'updateCategory', 'displayDate', 'publicationStatus', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['title', 'projectId', 'projectTitle', 'updateCategory', 'summary', 'content', 'displayDate', 'scheduledDate', 'attachments', 'milestones', 'publicationStatus', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'])
+        && d.title is string && d.title.size() >= 1 && d.title.size() <= 180
+        && d.projectId is string && d.projectId.size() <= 128
+        && isOptString(d, 'projectTitle', 140)
+        && d.updateCategory is string && d.updateCategory.size() <= 80
+        && isOptString(d, 'summary', 400)
+        && isOptString(d, 'content', 8000)
+        && d.displayDate is string && d.displayDate.size() <= 40
+        && isOptString(d, 'scheduledDate', 40)
+        && isOptList(d, 'attachments', 12)
+        && isOptList(d, 'milestones', 15)
+        && isPubStatus(d.publicationStatus)
+        && d.createdBy is string && d.createdBy.size() <= 128
+        && d.updatedBy is string && d.updatedBy.size() <= 128
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidAnnouncement(d) {
+      return d.keys().hasAll(['title', 'body', 'displayDate', 'publicationStatus', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['title', 'body', 'displayDate', 'linkUrl', 'publicationStatus', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'])
+        && d.title is string && d.title.size() >= 1 && d.title.size() <= 160
+        && d.body is string && d.body.size() <= 1200
+        && d.displayDate is string && d.displayDate.size() <= 40
+        && isOptString(d, 'linkUrl', 500)
+        && isPubStatus(d.publicationStatus)
+        && d.createdBy is string && d.createdBy.size() <= 128
+        && d.updatedBy is string && d.updatedBy.size() <= 128
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidDocument(d) {
+      return d.keys().hasAll(['title', 'projectId', 'docType', 'visibility', 'publicationStatus', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['title', 'description', 'projectId', 'projectTitle', 'docType', 'fileName', 'mimeType', 'sizeBytes', 'fileUrl', 'storagePath', 'visibility', 'publicationStatus', 'allowedEmails', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'])
+        && d.title is string && d.title.size() >= 1 && d.title.size() <= 180
+        && isOptString(d, 'description', 1000)
+        && d.projectId is string && d.projectId.size() <= 128
+        && isOptString(d, 'projectTitle', 140)
+        && d.docType is string && d.docType.size() <= 80
+        && isOptString(d, 'fileName', 240)
+        && isOptString(d, 'mimeType', 120)
+        && isOptInt(d, 'sizeBytes')
+        && isOptString(d, 'fileUrl', 1000)
+        && isOptString(d, 'storagePath', 500)
+        && d.visibility in ['private', 'public', 'restricted']
+        && isPubStatus(d.publicationStatus)
+        && isOptList(d, 'allowedEmails', 30)
+        && d.createdBy is string && d.createdBy.size() <= 128
+        && d.updatedBy is string && d.updatedBy.size() <= 128
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidInquiry(d) {
+      return d.keys().hasAll(['name', 'email', 'subject', 'message', 'status', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['name', 'email', 'subject', 'projectRef', 'message', 'status', 'createdAt', 'updatedAt'])
+        && d.name is string && d.name.size() >= 1 && d.name.size() <= 120
+        && isValidEmail(d.email)
+        && d.subject is string && d.subject.size() >= 1 && d.subject.size() <= 180
+        && isOptString(d, 'projectRef', 140)
+        && d.message is string && d.message.size() >= 5 && d.message.size() <= 3000
+        && d.status in ['new', 'read', 'replied', 'archived']
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidSiteSettings(d) {
+      return d.keys().hasAll(['brandName', 'updatedBy', 'updatedAt'])
+        && d.keys().hasOnly(['brandName', 'heroTitle', 'heroSubtitle', 'heroBannerUrl', 'hubIntroTitle', 'hubIntroBody', 'aboutTitle', 'aboutBody', 'techPillars', 'contactEmail', 'contactPhone', 'location', 'socialLinks', 'updatedBy', 'updatedAt'])
+        && d.brandName is string && d.brandName.size() >= 1 && d.brandName.size() <= 100
+        && isOptString(d, 'heroTitle', 180)
+        && isOptString(d, 'heroSubtitle', 500)
+        && isOptString(d, 'heroBannerUrl', 1000)
+        && isOptString(d, 'hubIntroTitle', 180)
+        && isOptString(d, 'hubIntroBody', 2000)
+        && isOptString(d, 'aboutTitle', 180)
+        && isOptString(d, 'aboutBody', 4000)
+        && isOptList(d, 'techPillars', 8)
+        && isOptString(d, 'contactEmail', 160)
+        && isOptString(d, 'contactPhone', 80)
+        && isOptString(d, 'location', 160)
+        && isOptList(d, 'socialLinks', 10)
+        && d.updatedBy is string && d.updatedBy.size() <= 128
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidActivityLog(d) {
+      return d.keys().hasAll(['action', 'entityType', 'summary', 'actorUid', 'actorEmail', 'createdAt'])
+        && d.keys().hasOnly(['action', 'entityType', 'entityId', 'summary', 'actorUid', 'actorEmail', 'createdAt'])
+        && d.action is string && d.action.size() >= 1 && d.action.size() <= 80
+        && d.entityType is string && d.entityType.size() >= 1 && d.entityType.size() <= 60
+        && isOptString(d, 'entityId', 128)
+        && d.summary is string && d.summary.size() >= 1 && d.summary.size() <= 400
+        && d.actorUid is string && d.actorUid.size() <= 128
+        && d.actorEmail is string && d.actorEmail.size() <= 160
+        && d.createdAt is timestamp;
+    }
+
+    function isValidSystemMeta(d) {
+      return d.keys().hasAll(['initialized', 'updatedAt'])
+        && d.keys().hasOnly(['initialized', 'version', 'initializedBy', 'updatedAt'])
+        && d.initialized is bool
+        && isOptString(d, 'version', 40)
+        && isOptString(d, 'initializedBy', 128)
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidMediaAsset(d) {
+      return d.keys().hasAll(['label', 'kind', 'url', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['label', 'kind', 'url', 'thumbnailUrl', 'storagePath', 'mimeType', 'sizeBytes', 'projectId', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'])
+        && d.label is string && d.label.size() >= 1 && d.label.size() <= 160
+        && d.kind in ['Logo', 'Banner', 'Photo', 'Video', 'Branding']
+        && d.url is string && d.url.size() >= 1 && d.url.size() <= 1000
+        && isOptString(d, 'thumbnailUrl', 1000)
+        && isOptString(d, 'storagePath', 500)
+        && isOptString(d, 'mimeType', 120)
+        && isOptInt(d, 'sizeBytes')
+        && isOptString(d, 'projectId', 128)
+        && d.createdBy is string && d.createdBy.size() <= 128
+        && d.updatedBy is string && d.updatedBy.size() <= 128
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    // ─── Collection Rules ────────────────────────────────────────────
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && isVerified() && (request.auth.uid == uid || isSuperAdmin());
+      allow list: if isSuperAdmin();
+      allow create: if isValidId(uid) && isSuperAdmin() && isValidAdmin(incoming())
+        && incoming().uid == uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(uid) && isSuperAdmin() && isValidAdmin(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(uid) && isSuperAdmin() && uid != request.auth.uid;
+    }
+
+    match /users/{uid} {
+      allow get: if isValidId(uid) && isVerified() && (request.auth.uid == uid || isSuperAdmin());
+      allow list: if isSuperAdmin();
+      allow create: if isValidId(uid) && isSuperAdmin() && isValidUser(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(uid) && isSuperAdmin() && isValidUser(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(uid) && isSuperAdmin();
+    }
+
+    match /permissions/{permissionId} {
+      allow get: if isValidId(permissionId) && isSuperAdmin();
+      allow list: if isSuperAdmin();
+      allow create: if isValidId(permissionId) && isSuperAdmin() && isValidPermission(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(permissionId) && isSuperAdmin() && isValidPermission(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(permissionId) && isSuperAdmin();
+    }
+
+    match /categories/{categoryId} {
+      allow get: if isValidId(categoryId);
+      allow list: if true;
+      allow create: if isValidId(categoryId) && isSuperAdmin() && isValidCategory(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().updatedBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(categoryId) && isSuperAdmin() && isValidCategory(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(categoryId) && isSuperAdmin();
+    }
+
+    match /projects/{projectId} {
+      allow get: if isValidId(projectId) && (existing().publicationStatus == 'published' || isSuperAdmin());
+      allow list: if existing().publicationStatus == 'published' || isSuperAdmin();
+      allow create: if isValidId(projectId) && isSuperAdmin() && isValidProject(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().updatedBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(projectId) && isSuperAdmin() && isValidProject(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(projectId) && isSuperAdmin();
+    }
+
+    match /albums/{albumId} {
+      allow get: if isValidId(albumId) && ((existing().publicationStatus == 'published' && existing().visibility == 'public') || isSuperAdmin());
+      allow list: if (existing().publicationStatus == 'published' && existing().visibility == 'public') || isSuperAdmin();
+      allow create: if isValidId(albumId) && isSuperAdmin() && isValidAlbum(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().updatedBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(albumId) && isSuperAdmin() && isValidAlbum(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(albumId) && isSuperAdmin();
+    }
+
+    match /photos/{photoId} {
+      allow get: if isValidId(photoId) && ((existing().publicationStatus == 'published' && existing().visibility == 'public') || isSuperAdmin());
+      allow list: if (existing().publicationStatus == 'published' && existing().visibility == 'public') || isSuperAdmin();
+      allow create: if isValidId(photoId) && isSuperAdmin() && isValidPhoto(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().updatedBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(photoId) && isSuperAdmin() && isValidPhoto(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(photoId) && isSuperAdmin();
+    }
+
+    match /updates/{updateId} {
+      allow get: if isValidId(updateId) && (existing().publicationStatus == 'published' || isSuperAdmin());
+      allow list: if existing().publicationStatus == 'published' || isSuperAdmin();
+      allow create: if isValidId(updateId) && isSuperAdmin() && isValidUpdate(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().updatedBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(updateId) && isSuperAdmin() && isValidUpdate(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(updateId) && isSuperAdmin();
+    }
+
+    match /announcements/{announcementId} {
+      allow get: if isValidId(announcementId) && (existing().publicationStatus == 'published' || isSuperAdmin());
+      allow list: if existing().publicationStatus == 'published' || isSuperAdmin();
+      allow create: if isValidId(announcementId) && isSuperAdmin() && isValidAnnouncement(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().updatedBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(announcementId) && isSuperAdmin() && isValidAnnouncement(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(announcementId) && isSuperAdmin();
+    }
+
+    match /documents/{documentId} {
+      allow get: if isValidId(documentId) && (
+        isSuperAdmin() ||
+        (existing().visibility == 'public' && existing().publicationStatus == 'published') ||
+        (existing().visibility == 'restricted' && isVerified() && ('allowedEmails' in existing()) && request.auth.token.email in existing().allowedEmails)
+      );
+      allow list: if isSuperAdmin() ||
+        (existing().visibility == 'public' && existing().publicationStatus == 'published') ||
+        (existing().visibility == 'restricted' && isVerified() && ('allowedEmails' in existing()) && request.auth.token.email in existing().allowedEmails);
+      allow create: if isValidId(documentId) && isSuperAdmin() && isValidDocument(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().updatedBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(documentId) && isSuperAdmin() && isValidDocument(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(documentId) && isSuperAdmin();
+    }
+
+    match /inquiries/{inquiryId} {
+      allow get: if isValidId(inquiryId) && isSuperAdmin();
+      allow list: if isSuperAdmin();
+      allow create: if isValidId(inquiryId) && isValidInquiry(incoming())
+        && incoming().status == 'new'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(inquiryId) && isSuperAdmin() && isValidInquiry(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(inquiryId) && isSuperAdmin();
+    }
+
+    match /site_settings/{settingId} {
+      allow get: if isValidId(settingId) && (settingId == 'public' || isSuperAdmin());
+      allow list: if isSuperAdmin();
+      allow create: if isValidId(settingId) && isSuperAdmin() && isValidSiteSettings(incoming())
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(settingId) && isSuperAdmin() && isValidSiteSettings(incoming())
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(settingId) && isSuperAdmin() && settingId != 'public';
+    }
+
+    match /activity_logs/{logId} {
+      allow get: if isValidId(logId) && isSuperAdmin();
+      allow list: if isSuperAdmin();
+      allow create: if isValidId(logId) && isSuperAdmin() && isValidActivityLog(incoming())
+        && incoming().actorUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    match /system_meta/{metaId} {
+      allow get: if isValidId(metaId) && isSuperAdmin();
+      allow list: if isSuperAdmin();
+      allow create: if isValidId(metaId) && isSuperAdmin() && isValidSystemMeta(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(metaId) && isSuperAdmin() && isValidSystemMeta(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /media_assets/{assetId} {
+      allow get: if isValidId(assetId) && isSuperAdmin();
+      allow list: if isSuperAdmin();
+      allow create: if isValidId(assetId) && isSuperAdmin() && isValidMediaAsset(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().updatedBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(assetId) && isSuperAdmin() && isValidMediaAsset(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(assetId) && isSuperAdmin();
+    }
+  }
+}

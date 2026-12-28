@@ -1,0 +1,1626 @@
+import {
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  setDoc,
+  updateDoc,
+  deleteDoc,
+  query,
+  where,
+  orderBy,
+  limit,
+  serverTimestamp,
+  writeBatch,
+} from 'firebase/firestore';
+import { auth, db } from './firebase';
+import { handleFirestoreError, OperationType } from './firestoreErrors';
+import {
+  safeId,
+  slugify,
+  type CategoryRecord,
+  type ProjectRecord,
+  type PublicationStatus,
+  type AlbumRecord,
+  type PhotoRecord,
+  type UpdateRecord,
+  type AnnouncementRecord,
+  type DocumentRecord,
+  type InquiryRecord,
+  type SiteSettingsRecord,
+  type UserAccountRecord,
+  type PermissionRuleRecord,
+  type ActivityLogRecord,
+  type MediaAssetRecord,
+  type AiUpdateRecord,
+  type AiUpdateTargetType,
+} from './types';
+import {
+  DEFAULT_VISUAL_CONFIG,
+  parseVisualConfigJson,
+  serializeVisualConfig,
+  type VisualConfigDocRecord,
+  type VisualRevisionRecord,
+  type VisualSiteConfig,
+} from './visualConfig';
+import { chunkArray, isScheduledReleaseLive } from './hubUtils';
+import {
+  INITIAL_CATEGORIES,
+  INITIAL_PROJECTS,
+  INITIAL_ALBUMS,
+  INITIAL_PHOTOS,
+  INITIAL_UPDATES,
+  INITIAL_ANNOUNCEMENTS,
+  INITIAL_SITE_SETTINGS,
+  INITIAL_PERMISSIONS,
+  EXECUTIVE_COLLECTION_PROJECT_ID,
+  EXECUTIVE_COLLECTION_CATEGORY_ID,
+  EXECUTIVE_COLLECTION_ALBUM,
+  EXECUTIVE_COLLECTION_PHOTOS,
+  EXECUTIVE_COLLECTION_VIDEOS,
+  EXECUTIVE_COLLECTION_MEDIA_ASSETS,
+  EXECUTIVE_COLLECTION_MEDIA,
+} from './seedData';
+
+function actor() {
+  const user = auth.currentUser;
+  return {
+    uid: user?.uid || 'anonymous',
+    email: user?.email || 'unknown',
+  };
+}
+
+// Strip undefined keys because Firestore rejects undefined values
+function cleanPayload<T extends Record<string, unknown>>(obj: T): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (v !== undefined) out[k] = v;
+  }
+  return out;
+}
+
+export async function logActivity(
+  action: string,
+  entityType: string,
+  summary: string,
+  entityId?: string,
+): Promise<void> {
+  const current = actor();
+  if (!current.uid || current.uid === 'anonymous') return;
+  const id = safeId('log');
+  try {
+    await setDoc(doc(db, 'activity_logs', id), cleanPayload({
+      action: action.slice(0, 80),
+      entityType: entityType.slice(0, 60),
+      entityId: entityId?.slice(0, 128),
+      summary: summary.slice(0, 400),
+      actorUid: current.uid,
+      actorEmail: current.email.slice(0, 160),
+      createdAt: serverTimestamp(),
+    }));
+  } catch (err) {
+    console.warn('Activity log skipped:', err);
+  }
+}
+
+// ─── One-Time Guarded Seed Initialization ───────────────────────────
+export async function checkIsInitialized(): Promise<boolean> {
+  try {
+    const snap = await getDoc(doc(db, 'system_meta', 'initialized'));
+    return snap.exists() && snap.data()?.initialized === true;
+  } catch (err) {
+    console.warn('Init check warning:', err);
+    return false;
+  }
+}
+
+export async function seedInitialDatabase(): Promise<{ seeded: boolean; count: number }> {
+  const current = actor();
+  if (current.uid === 'anonymous') throw new Error('Authentication required to seed database.');
+
+  const already = await checkIsInitialized();
+  if (already) return { seeded: false, count: 0 };
+
+  let count = 0;
+  const batch = writeBatch(db);
+
+  // Public site settings
+  batch.set(
+    doc(db, 'site_settings', 'public'),
+    cleanPayload({
+      ...INITIAL_SITE_SETTINGS,
+      updatedBy: current.uid,
+      updatedAt: serverTimestamp(),
+    }),
+  );
+  count += 1;
+
+  // Permissions matrix
+  for (const perm of INITIAL_PERMISSIONS) {
+    const { id, ...rest } = perm;
+    batch.set(
+      doc(db, 'permissions', id),
+      cleanPayload({
+        ...rest,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      }),
+    );
+    count += 1;
+  }
+
+  // Categories (9)
+  for (const cat of INITIAL_CATEGORIES) {
+    const { id, ...rest } = cat;
+    batch.set(
+      doc(db, 'categories', id),
+      cleanPayload({
+        ...rest,
+        createdBy: current.uid,
+        updatedBy: current.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      }),
+    );
+    count += 1;
+  }
+
+  // Projects (9 Published)
+  for (const proj of INITIAL_PROJECTS) {
+    const { id, ...rest } = proj;
+    batch.set(
+      doc(db, 'projects', id),
+      cleanPayload({
+        ...rest,
+        createdBy: current.uid,
+        updatedBy: current.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      }),
+    );
+    count += 1;
+  }
+
+  // Albums
+  for (const album of INITIAL_ALBUMS) {
+    const { id, ...rest } = album;
+    batch.set(
+      doc(db, 'albums', id),
+      cleanPayload({
+        ...rest,
+        createdBy: current.uid,
+        updatedBy: current.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      }),
+    );
+    count += 1;
+  }
+
+  // Photos
+  for (const photo of INITIAL_PHOTOS) {
+    const { id, ...rest } = photo;
+    batch.set(
+      doc(db, 'photos', id),
+      cleanPayload({
+        ...rest,
+        createdBy: current.uid,
+        updatedBy: current.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      }),
+    );
+    count += 1;
+  }
+
+  // Updates
+  for (const upd of INITIAL_UPDATES) {
+    const { id, ...rest } = upd;
+    batch.set(
+      doc(db, 'updates', id),
+      cleanPayload({
+        ...rest,
+        createdBy: current.uid,
+        updatedBy: current.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      }),
+    );
+    count += 1;
+  }
+
+  // Announcements
+  for (const ann of INITIAL_ANNOUNCEMENTS) {
+    const { id, ...rest } = ann;
+    batch.set(
+      doc(db, 'announcements', id),
+      cleanPayload({
+        ...rest,
+        createdBy: current.uid,
+        updatedBy: current.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      }),
+    );
+    count += 1;
+  }
+
+  // Media Assets (Executive Collection showcase + demo video)
+  for (const asset of EXECUTIVE_COLLECTION_MEDIA_ASSETS) {
+    const { id, ...rest } = asset;
+    batch.set(
+      doc(db, 'media_assets', id),
+      cleanPayload({
+        ...rest,
+        createdBy: current.uid,
+        updatedBy: current.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      }),
+    );
+    count += 1;
+  }
+
+  // Mark sentinels
+  batch.set(doc(db, 'system_meta', 'initialized'), {
+    initialized: true,
+    version: '1.0.0',
+    initializedBy: current.uid,
+    updatedAt: serverTimestamp(),
+  });
+  batch.set(doc(db, 'system_meta', 'exec_collection_v1'), {
+    initialized: true,
+    version: '1.0.0',
+    initializedBy: current.uid,
+    updatedAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'system_meta/initialized');
+  }
+
+  await logActivity('seed', 'system', `Initialized hub with ${count} starter records across categories, projects, albums, photos, media assets, and updates.`, 'initialized');
+  return { seeded: true, count };
+}
+
+/**
+ * Idempotently attaches the 17-item AutoMotiveElectric Lab Pro Remastered Executive Edition
+ * collection (16 images + 1 MP4 demo video) to an already-initialized Firestore database.
+ */
+export async function syncExecutiveEditionCollection(): Promise<{ synced: boolean; added: number }> {
+  const current = actor();
+  if (current.uid === 'anonymous') return { synced: false, added: 0 };
+
+  const sentinelRef = doc(db, 'system_meta', 'exec_collection_v1');
+  try {
+    const sentinelSnap = await getDoc(sentinelRef);
+    if (sentinelSnap.exists() && sentinelSnap.data()?.initialized === true) {
+      return { synced: false, added: 0 };
+    }
+  } catch (err) {
+    console.warn('Executive collection sentinel check warning:', err);
+  }
+
+  let added = 0;
+  const batch = writeBatch(db);
+
+  // Update category cover & description if category exists
+  const catRef = doc(db, 'categories', EXECUTIVE_COLLECTION_CATEGORY_ID);
+  const catSnap = await getDoc(catRef);
+  if (catSnap.exists()) {
+    batch.update(catRef, {
+      coverUrl: EXECUTIVE_COLLECTION_MEDIA.bannerFlagship,
+      description: 'Flagship executive edition of AutoMotiveElectric Lab Pro (RAMTi Electrical Lab Pro) with upgraded instrumentation, PCB Vision, 3D Digital Twin, OpenDIAG ESP32-S3, and workshop workflows.',
+      updatedBy: current.uid,
+      updatedAt: serverTimestamp(),
+    });
+    added += 1;
+  } else {
+    const fallbackCat = INITIAL_CATEGORIES.find((c) => c.id === EXECUTIVE_COLLECTION_CATEGORY_ID);
+    if (fallbackCat) {
+      const { id, ...rest } = fallbackCat;
+      batch.set(
+        catRef,
+        cleanPayload({
+          ...rest,
+          createdBy: current.uid,
+          updatedBy: current.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      added += 1;
+    }
+  }
+
+  // Update project banner/thumbnail & append video demo without overwriting existing videos
+  const projRef = doc(db, 'projects', EXECUTIVE_COLLECTION_PROJECT_ID);
+  const projSnap = await getDoc(projRef);
+  if (projSnap.exists()) {
+    const existingData = projSnap.data() as ProjectRecord;
+    const existingVideos = Array.isArray(existingData.videos) ? existingData.videos : [];
+    const mergedVideos = [...existingVideos];
+    for (const v of EXECUTIVE_COLLECTION_VIDEOS) {
+      if (!mergedVideos.some((ev) => ev.url === v.url)) {
+        mergedVideos.push(v);
+      }
+    }
+    batch.update(projRef, {
+      bannerUrl: EXECUTIVE_COLLECTION_MEDIA.bannerFlagship,
+      thumbnailUrl: EXECUTIVE_COLLECTION_MEDIA.bannerFlagship,
+      videos: mergedVideos.slice(0, 8),
+      updatedBy: current.uid,
+      updatedAt: serverTimestamp(),
+    });
+    added += 1;
+  } else {
+    const fallbackProj = INITIAL_PROJECTS.find((p) => p.id === EXECUTIVE_COLLECTION_PROJECT_ID);
+    if (fallbackProj) {
+      const { id, ...rest } = fallbackProj;
+      batch.set(
+        projRef,
+        cleanPayload({
+          ...rest,
+          createdBy: current.uid,
+          updatedBy: current.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      added += 1;
+    }
+  }
+
+  // Create dedicated album if missing
+  const albumRef = doc(db, 'albums', EXECUTIVE_COLLECTION_ALBUM.id);
+  const albumSnap = await getDoc(albumRef);
+  if (!albumSnap.exists()) {
+    const { id, ...rest } = EXECUTIVE_COLLECTION_ALBUM;
+    batch.set(
+      albumRef,
+      cleanPayload({
+        ...rest,
+        createdBy: current.uid,
+        updatedBy: current.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      }),
+    );
+    added += 1;
+  }
+
+  // Create missing photos (16 images)
+  for (const photo of EXECUTIVE_COLLECTION_PHOTOS) {
+    const { id, ...rest } = photo;
+    const photoRef = doc(db, 'photos', id);
+    const snap = await getDoc(photoRef);
+    if (!snap.exists()) {
+      batch.set(
+        photoRef,
+        cleanPayload({
+          ...rest,
+          createdBy: current.uid,
+          updatedBy: current.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      added += 1;
+    }
+  }
+
+  // Create missing media library assets (16 images + 1 video)
+  for (const asset of EXECUTIVE_COLLECTION_MEDIA_ASSETS) {
+    const { id, ...rest } = asset;
+    const assetRef = doc(db, 'media_assets', id);
+    const snap = await getDoc(assetRef);
+    if (!snap.exists()) {
+      batch.set(
+        assetRef,
+        cleanPayload({
+          ...rest,
+          createdBy: current.uid,
+          updatedBy: current.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      added += 1;
+    }
+  }
+
+  batch.set(sentinelRef, {
+    initialized: true,
+    version: '1.0.0',
+    initializedBy: current.uid,
+    updatedAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'system_meta/exec_collection_v1');
+  }
+
+  await logActivity(
+    'sync',
+    'album',
+    `Synced AutoMotiveElectric Lab Pro Remastered Executive Edition collection (16 images + 1 demo video, ${added} updates).`,
+    EXECUTIVE_COLLECTION_ALBUM.id,
+  );
+  return { synced: true, added };
+}
+
+// ─── Public Read-Only Queries (Strictly Published / Public) ──────────
+export async function getPublicSiteSettings(): Promise<SiteSettingsRecord> {
+  try {
+    const snap = await getDoc(doc(db, 'site_settings', 'public'));
+    if (snap.exists()) {
+      return { id: snap.id, ...(snap.data() as SiteSettingsRecord) };
+    }
+  } catch (err) {
+    console.warn('Public settings fallback used:', err);
+  }
+  return {
+    id: 'public',
+    ...INITIAL_SITE_SETTINGS,
+    updatedBy: 'default',
+  };
+}
+
+export async function listPublicCategories(): Promise<CategoryRecord[]> {
+  try {
+    const q = query(collection(db, 'categories'), orderBy('order', 'asc'), limit(100));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CategoryRecord, 'id'>) }));
+  } catch (err) {
+    console.warn('Public categories query error:', err);
+    return [];
+  }
+}
+
+export async function listPublicProjects(): Promise<ProjectRecord[]> {
+  try {
+    const q = query(
+      collection(db, 'projects'),
+      where('publicationStatus', '==', 'published'),
+      limit(100),
+    );
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<ProjectRecord, 'id'>) }))
+      .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+  } catch (err) {
+    console.warn('Public projects query error:', err);
+    return [];
+  }
+}
+
+export async function getPublicProjectBySlug(slug: string): Promise<ProjectRecord | null> {
+  try {
+    const q = query(
+      collection(db, 'projects'),
+      where('publicationStatus', '==', 'published'),
+      where('slug', '==', slug),
+      limit(1),
+    );
+    const snap = await getDocs(q);
+    if (snap.empty) return null;
+    const d = snap.docs[0];
+    return { id: d.id, ...(d.data() as Omit<ProjectRecord, 'id'>) };
+  } catch (err) {
+    console.warn('Public project slug query error:', err);
+    return null;
+  }
+}
+
+export async function listPublicAlbums(projectId?: string): Promise<AlbumRecord[]> {
+  try {
+    const constraints = [
+      where('publicationStatus', '==', 'published'),
+      where('visibility', '==', 'public'),
+    ];
+    if (projectId) constraints.push(where('projectId', '==', projectId));
+    const q = query(collection(db, 'albums'), ...constraints, limit(100));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AlbumRecord, 'id'>) }));
+  } catch (err) {
+    console.warn('Public albums query error:', err);
+    return [];
+  }
+}
+
+export async function listPublicPhotos(albumId?: string): Promise<PhotoRecord[]> {
+  try {
+    const constraints = [
+      where('publicationStatus', '==', 'published'),
+      where('visibility', '==', 'public'),
+    ];
+    if (albumId) constraints.push(where('albumId', '==', albumId));
+    const q = query(collection(db, 'photos'), ...constraints, limit(200));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<PhotoRecord, 'id'>) }))
+      .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+  } catch (err) {
+    console.warn('Public photos query error:', err);
+    return [];
+  }
+}
+
+export async function listPublicUpdates(projectId?: string): Promise<UpdateRecord[]> {
+  try {
+    const constraints = [where('publicationStatus', '==', 'published')];
+    if (projectId) constraints.push(where('projectId', '==', projectId));
+    const q = query(collection(db, 'updates'), ...constraints, limit(100));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<UpdateRecord, 'id'>) }))
+      .filter((u) => isScheduledReleaseLive(u.publicationStatus, u.scheduledDate));
+  } catch (err) {
+    console.warn('Public updates query error:', err);
+    return [];
+  }
+}
+
+export async function getPublicCatalogForSearch(): Promise<{
+  projects: ProjectRecord[];
+  updates: UpdateRecord[];
+  albums: AlbumRecord[];
+  documents: DocumentRecord[];
+}> {
+  const [projects, updates, albums, documents] = await Promise.all([
+    listPublicProjects(),
+    listPublicUpdates(),
+    listPublicAlbums(),
+    listPublicDocuments(),
+  ]);
+  return { projects, updates, albums, documents };
+}
+
+export async function listPublicAnnouncements(): Promise<AnnouncementRecord[]> {
+  try {
+    const q = query(
+      collection(db, 'announcements'),
+      where('publicationStatus', '==', 'published'),
+      limit(20),
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AnnouncementRecord, 'id'>) }));
+  } catch (err) {
+    console.warn('Public announcements query error:', err);
+    return [];
+  }
+}
+
+export async function listPublicDocuments(projectId?: string): Promise<DocumentRecord[]> {
+  try {
+    const constraints = [
+      where('publicationStatus', '==', 'published'),
+      where('visibility', '==', 'public'),
+    ];
+    if (projectId) constraints.push(where('projectId', '==', projectId));
+    const q = query(collection(db, 'documents'), ...constraints, limit(100));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<DocumentRecord, 'id'>) }));
+  } catch (err) {
+    console.warn('Public documents query error:', err);
+    return [];
+  }
+}
+
+export async function submitPublicInquiry(data: {
+  name: string;
+  email: string;
+  subject: string;
+  projectRef?: string;
+  message: string;
+}): Promise<string> {
+  const id = safeId('inq');
+  try {
+    await setDoc(
+      doc(db, 'inquiries', id),
+      cleanPayload({
+        name: data.name.trim().slice(0, 120),
+        email: data.email.trim().slice(0, 160),
+        subject: data.subject.trim().slice(0, 180),
+        projectRef: data.projectRef?.trim().slice(0, 140) || '',
+        message: data.message.trim().slice(0, 3000),
+        status: 'new',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      }),
+    );
+    return id;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `inquiries/${id}`);
+  }
+}
+
+// ─── Admin Full CRUD Queries (Super Admin Only) ─────────────────────
+export async function adminListProjects(): Promise<ProjectRecord[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'projects'), limit(200)));
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<ProjectRecord, 'id'>) }))
+      .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'projects');
+  }
+}
+
+export async function adminSaveProject(
+  input: Partial<ProjectRecord> & { title: string; categoryId: string; categoryName: string },
+  existingId?: string,
+): Promise<string> {
+  const current = actor();
+  const slug = slugify(input.slug || input.title);
+  const id = existingId || slug || safeId('proj');
+  const docRef = doc(db, 'projects', id);
+  const basePayload = cleanPayload({
+    title: input.title.trim().slice(0, 140),
+    slug,
+    tagline: (input.tagline || '').slice(0, 200),
+    shortDescription: (input.shortDescription || '').slice(0, 400),
+    fullDescription: (input.fullDescription || '').slice(0, 8000),
+    categoryId: input.categoryId,
+    categoryName: input.categoryName.slice(0, 120),
+    developmentStatus: input.developmentStatus || 'In Development',
+    publicationStatus: input.publicationStatus || 'draft',
+    featured: Boolean(input.featured),
+    innovationHighlight: Boolean(input.innovationHighlight),
+    versionLabel: (input.versionLabel || '').slice(0, 60),
+    year: (input.year || '2026').slice(0, 20),
+    logoUrl: (input.logoUrl || '').slice(0, 1000),
+    bannerUrl: (input.bannerUrl || '').slice(0, 1000),
+    thumbnailUrl: (input.thumbnailUrl || input.bannerUrl || '').slice(0, 1000),
+    objectives: (input.objectives || []).slice(0, 20),
+    features: (input.features || []).slice(0, 30),
+    specs: (input.specs || []).slice(0, 30),
+    milestones: (input.milestones || []).slice(0, 30),
+    videos: (input.videos || []).slice(0, 8),
+    internalNotes: (input.internalNotes || '').slice(0, 3000),
+    order: typeof input.order === 'number' ? input.order : 10,
+    updatedBy: current.uid,
+    updatedAt: serverTimestamp(),
+  });
+
+  try {
+    if (existingId) {
+      await updateDoc(docRef, basePayload);
+      await logActivity('update', 'project', `Updated project "${input.title}" (${input.publicationStatus || 'draft'})`, id);
+    } else {
+      await setDoc(docRef, {
+        ...basePayload,
+        createdBy: current.uid,
+        createdAt: serverTimestamp(),
+      });
+      await logActivity('create', 'project', `Created project "${input.title}"`, id);
+    }
+    return id;
+  } catch (err) {
+    handleFirestoreError(err, existingId ? OperationType.UPDATE : OperationType.CREATE, `projects/${id}`);
+  }
+}
+
+export async function adminDeleteProject(id: string, title: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'projects', id));
+    await logActivity('delete', 'project', `Deleted project "${title}"`, id);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `projects/${id}`);
+  }
+}
+
+export async function adminBulkUpdateProjectStatus(
+  ids: string[],
+  publicationStatus: PublicationStatus,
+): Promise<number> {
+  const uniqueIds = Array.from(new Set(ids.map((id) => id.trim()).filter(Boolean)));
+  if (uniqueIds.length === 0) return 0;
+  const current = actor();
+  const chunks = chunkArray(uniqueIds, 400);
+  try {
+    for (const chunk of chunks) {
+      const batch = writeBatch(db);
+      for (const id of chunk) {
+        batch.update(doc(db, 'projects', id), {
+          publicationStatus,
+          updatedBy: current.uid,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    }
+    await logActivity(
+      'bulk_update',
+      'project',
+      `Set ${uniqueIds.length} project${uniqueIds.length === 1 ? '' : 's'} to "${publicationStatus}"`,
+    );
+    return uniqueIds.length;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, 'projects');
+  }
+}
+
+export async function adminReorderProjects(
+  items: Array<{ id: string; order: number }>,
+): Promise<void> {
+  const validItems = items.filter((item) => item.id.trim().length > 0);
+  if (validItems.length === 0) return;
+  const current = actor();
+  const chunks = chunkArray(validItems, 400);
+  try {
+    for (const chunk of chunks) {
+      const batch = writeBatch(db);
+      for (const item of chunk) {
+        const safeOrder = Math.min(10000, Math.max(0, Math.round(item.order)));
+        batch.update(doc(db, 'projects', item.id), {
+          order: safeOrder,
+          updatedBy: current.uid,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    }
+    await logActivity(
+      'reorder',
+      'project',
+      `Reordered ${validItems.length} project${validItems.length === 1 ? '' : 's'}`,
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, 'projects');
+  }
+}
+
+export async function adminListCategories(): Promise<CategoryRecord[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'categories'), limit(100)));
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<CategoryRecord, 'id'>) }))
+      .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'categories');
+  }
+}
+
+export async function adminSaveCategory(
+  input: Partial<CategoryRecord> & { name: string },
+  existingId?: string,
+): Promise<string> {
+  const current = actor();
+  const slug = slugify(input.slug || input.name);
+  const id = existingId || `cat-${slug}`.slice(0, 120);
+  const payload = cleanPayload({
+    name: input.name.trim().slice(0, 120),
+    slug,
+    description: (input.description || '').slice(0, 600),
+    coverUrl: (input.coverUrl || '').slice(0, 1000),
+    logoUrl: (input.logoUrl || '').slice(0, 1000),
+    order: typeof input.order === 'number' ? input.order : 10,
+    updatedBy: current.uid,
+    updatedAt: serverTimestamp(),
+  });
+  try {
+    if (existingId) {
+      await updateDoc(doc(db, 'categories', id), payload);
+      await logActivity('update', 'category', `Updated category "${input.name}"`, id);
+    } else {
+      await setDoc(doc(db, 'categories', id), {
+        ...payload,
+        createdBy: current.uid,
+        createdAt: serverTimestamp(),
+      });
+      await logActivity('create', 'category', `Created category "${input.name}"`, id);
+    }
+    return id;
+  } catch (err) {
+    handleFirestoreError(err, existingId ? OperationType.UPDATE : OperationType.CREATE, `categories/${id}`);
+  }
+}
+
+export async function adminDeleteCategory(id: string, name: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'categories', id));
+    await logActivity('delete', 'category', `Removed category "${name}"`, id);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `categories/${id}`);
+  }
+}
+
+export async function adminListAlbums(): Promise<AlbumRecord[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'albums'), limit(150)));
+    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AlbumRecord, 'id'>) }));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'albums');
+  }
+}
+
+export async function adminSaveAlbum(
+  input: Partial<AlbumRecord> & { title: string; projectId: string },
+  existingId?: string,
+): Promise<string> {
+  const current = actor();
+  const id = existingId || safeId('album');
+  const payload = cleanPayload({
+    title: input.title.trim().slice(0, 140),
+    description: (input.description || '').slice(0, 1000),
+    projectId: input.projectId,
+    projectTitle: (input.projectTitle || '').slice(0, 140),
+    coverUrl: (input.coverUrl || '').slice(0, 1000),
+    visibility: input.visibility || 'public',
+    publicationStatus: input.publicationStatus || 'draft',
+    featured: Boolean(input.featured),
+    photoCount: typeof input.photoCount === 'number' ? input.photoCount : 0,
+    updatedBy: current.uid,
+    updatedAt: serverTimestamp(),
+  });
+  try {
+    if (existingId) {
+      await updateDoc(doc(db, 'albums', id), payload);
+      await logActivity('update', 'album', `Updated album "${input.title}"`, id);
+    } else {
+      await setDoc(doc(db, 'albums', id), {
+        ...payload,
+        createdBy: current.uid,
+        createdAt: serverTimestamp(),
+      });
+      await logActivity('create', 'album', `Created album "${input.title}"`, id);
+    }
+    return id;
+  } catch (err) {
+    handleFirestoreError(err, existingId ? OperationType.UPDATE : OperationType.CREATE, `albums/${id}`);
+  }
+}
+
+export async function adminDeleteAlbum(id: string, title: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'albums', id));
+    await logActivity('delete', 'album', `Deleted album "${title}"`, id);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `albums/${id}`);
+  }
+}
+
+export async function adminListPhotos(albumId?: string): Promise<PhotoRecord[]> {
+  try {
+    const q = albumId
+      ? query(collection(db, 'photos'), where('albumId', '==', albumId), limit(250))
+      : query(collection(db, 'photos'), limit(300));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<PhotoRecord, 'id'>) }))
+      .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'photos');
+  }
+}
+
+export async function adminSavePhoto(
+  input: Partial<PhotoRecord> & { albumId: string; projectId: string; url: string },
+  existingId?: string,
+): Promise<string> {
+  const current = actor();
+  const id = existingId || safeId('photo');
+  const payload = cleanPayload({
+    albumId: input.albumId,
+    projectId: input.projectId,
+    url: input.url.slice(0, 1000),
+    thumbnailUrl: (input.thumbnailUrl || input.url).slice(0, 1000),
+    storagePath: (input.storagePath || '').slice(0, 500),
+    caption: (input.caption || '').slice(0, 400),
+    altText: (input.altText || input.caption || 'Project photograph').slice(0, 240),
+    mimeType: (input.mimeType || 'image/webp').slice(0, 80),
+    sizeBytes: input.sizeBytes,
+    width: input.width,
+    height: input.height,
+    order: typeof input.order === 'number' ? input.order : 0,
+    visibility: input.visibility || 'public',
+    publicationStatus: input.publicationStatus || 'published',
+    updatedBy: current.uid,
+    updatedAt: serverTimestamp(),
+  });
+  try {
+    if (existingId) {
+      await updateDoc(doc(db, 'photos', id), payload);
+    } else {
+      await setDoc(doc(db, 'photos', id), {
+        ...payload,
+        createdBy: current.uid,
+        createdAt: serverTimestamp(),
+      });
+      await logActivity('upload', 'photo', `Added photograph to album ${input.albumId}`, id);
+    }
+    return id;
+  } catch (err) {
+    handleFirestoreError(err, existingId ? OperationType.UPDATE : OperationType.CREATE, `photos/${id}`);
+  }
+}
+
+export async function adminDeletePhoto(id: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'photos', id));
+    await logActivity('delete', 'photo', `Deleted photograph ${id}`, id);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `photos/${id}`);
+  }
+}
+
+export async function adminReorderPhotos(
+  items: Array<{ id: string; order: number }>,
+): Promise<void> {
+  const validItems = items.filter((item) => item.id.trim().length > 0);
+  if (validItems.length === 0) return;
+  const current = actor();
+  const chunks = chunkArray(validItems, 400);
+  try {
+    for (const chunk of chunks) {
+      const batch = writeBatch(db);
+      for (const item of chunk) {
+        const safeOrder = Math.min(10000, Math.max(0, Math.round(item.order)));
+        batch.update(doc(db, 'photos', item.id), {
+          order: safeOrder,
+          updatedBy: current.uid,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    }
+    await logActivity(
+      'reorder',
+      'photo',
+      `Reordered ${validItems.length} photograph${validItems.length === 1 ? '' : 's'}`,
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, 'photos');
+  }
+}
+
+export async function adminListUpdates(): Promise<UpdateRecord[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'updates'), limit(150)));
+    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<UpdateRecord, 'id'>) }));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'updates');
+  }
+}
+
+export async function adminSaveUpdate(
+  input: Partial<UpdateRecord> & { title: string; projectId: string },
+  existingId?: string,
+): Promise<string> {
+  const current = actor();
+  const id = existingId || safeId('upd');
+  const payload = cleanPayload({
+    title: input.title.trim().slice(0, 180),
+    projectId: input.projectId,
+    projectTitle: (input.projectTitle || '').slice(0, 140),
+    updateCategory: (input.updateCategory || 'Engineering').slice(0, 80),
+    summary: (input.summary || '').slice(0, 400),
+    content: (input.content || '').slice(0, 8000),
+    displayDate: (input.displayDate || new Date().toLocaleDateString('en-US', { month: 'short', year: 'numeric' })).slice(0, 40),
+    scheduledDate: (input.scheduledDate || '').slice(0, 40),
+    attachments: (input.attachments || []).slice(0, 12),
+    milestones: (input.milestones || []).slice(0, 15),
+    publicationStatus: input.publicationStatus || 'draft',
+    updatedBy: current.uid,
+    updatedAt: serverTimestamp(),
+  });
+  try {
+    if (existingId) {
+      await updateDoc(doc(db, 'updates', id), payload);
+      await logActivity('update', 'update', `Updated journal entry "${input.title}"`, id);
+    } else {
+      await setDoc(doc(db, 'updates', id), {
+        ...payload,
+        createdBy: current.uid,
+        createdAt: serverTimestamp(),
+      });
+      await logActivity('create', 'update', `Created journal entry "${input.title}"`, id);
+    }
+    return id;
+  } catch (err) {
+    handleFirestoreError(err, existingId ? OperationType.UPDATE : OperationType.CREATE, `updates/${id}`);
+  }
+}
+
+export async function adminDeleteUpdate(id: string, title: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'updates', id));
+    await logActivity('delete', 'update', `Deleted journal entry "${title}"`, id);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `updates/${id}`);
+  }
+}
+
+export async function adminListAnnouncements(): Promise<AnnouncementRecord[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'announcements'), limit(100)));
+    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AnnouncementRecord, 'id'>) }));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'announcements');
+  }
+}
+
+export async function adminSaveAnnouncement(
+  input: Partial<AnnouncementRecord> & { title: string; body: string },
+  existingId?: string,
+): Promise<string> {
+  const current = actor();
+  const id = existingId || safeId('ann');
+  const payload = cleanPayload({
+    title: input.title.trim().slice(0, 160),
+    body: input.body.trim().slice(0, 1200),
+    displayDate: (input.displayDate || new Date().toLocaleDateString('en-US', { month: 'short', year: 'numeric' })).slice(0, 40),
+    linkUrl: (input.linkUrl || '').slice(0, 500),
+    publicationStatus: input.publicationStatus || 'draft',
+    updatedBy: current.uid,
+    updatedAt: serverTimestamp(),
+  });
+  try {
+    if (existingId) {
+      await updateDoc(doc(db, 'announcements', id), payload);
+      await logActivity('update', 'announcement', `Updated announcement "${input.title}"`, id);
+    } else {
+      await setDoc(doc(db, 'announcements', id), {
+        ...payload,
+        createdBy: current.uid,
+        createdAt: serverTimestamp(),
+      });
+      await logActivity('create', 'announcement', `Created announcement "${input.title}"`, id);
+    }
+    return id;
+  } catch (err) {
+    handleFirestoreError(err, existingId ? OperationType.UPDATE : OperationType.CREATE, `announcements/${id}`);
+  }
+}
+
+export async function adminDeleteAnnouncement(id: string, title: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'announcements', id));
+    await logActivity('delete', 'announcement', `Deleted announcement "${title}"`, id);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `announcements/${id}`);
+  }
+}
+
+export async function adminListDocuments(): Promise<DocumentRecord[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'documents'), limit(200)));
+    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<DocumentRecord, 'id'>) }));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'documents');
+  }
+}
+
+export async function adminSaveDocument(
+  input: Partial<DocumentRecord> & { title: string; projectId: string },
+  existingId?: string,
+): Promise<string> {
+  const current = actor();
+  const id = existingId || safeId('doc');
+  const payload = cleanPayload({
+    title: input.title.trim().slice(0, 180),
+    description: (input.description || '').slice(0, 1000),
+    projectId: input.projectId,
+    projectTitle: (input.projectTitle || '').slice(0, 140),
+    docType: (input.docType || 'Specification').slice(0, 80),
+    fileName: (input.fileName || '').slice(0, 240),
+    mimeType: (input.mimeType || 'application/pdf').slice(0, 120),
+    sizeBytes: input.sizeBytes,
+    fileUrl: (input.fileUrl || '').slice(0, 1000),
+    storagePath: (input.storagePath || '').slice(0, 500),
+    visibility: input.visibility || 'private',
+    publicationStatus: input.publicationStatus || 'private',
+    allowedEmails: (input.allowedEmails || []).slice(0, 30),
+    updatedBy: current.uid,
+    updatedAt: serverTimestamp(),
+  });
+  try {
+    if (existingId) {
+      await updateDoc(doc(db, 'documents', id), payload);
+      await logActivity('update', 'document', `Updated document "${input.title}" (${input.visibility || 'private'})`, id);
+    } else {
+      await setDoc(doc(db, 'documents', id), {
+        ...payload,
+        createdBy: current.uid,
+        createdAt: serverTimestamp(),
+      });
+      await logActivity('create', 'document', `Added document "${input.title}" (${input.visibility || 'private'})`, id);
+    }
+    return id;
+  } catch (err) {
+    handleFirestoreError(err, existingId ? OperationType.UPDATE : OperationType.CREATE, `documents/${id}`);
+  }
+}
+
+export async function adminDeleteDocument(id: string, title: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'documents', id));
+    await logActivity('delete', 'document', `Deleted document "${title}"`, id);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `documents/${id}`);
+  }
+}
+
+export async function adminListInquiries(): Promise<InquiryRecord[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'inquiries'), limit(200)));
+    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<InquiryRecord, 'id'>) }));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'inquiries');
+  }
+}
+
+export async function adminUpdateInquiryStatus(id: string, status: InquiryRecord['status']): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'inquiries', id), {
+      status,
+      updatedAt: serverTimestamp(),
+    });
+    await logActivity('update', 'inquiry', `Marked inquiry ${id} as ${status}`, id);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `inquiries/${id}`);
+  }
+}
+
+export async function adminDeleteInquiry(id: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'inquiries', id));
+    await logActivity('delete', 'inquiry', `Deleted inquiry ${id}`, id);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `inquiries/${id}`);
+  }
+}
+
+export async function adminSaveSiteSettings(settings: SiteSettingsRecord, settingId = 'public'): Promise<void> {
+  const current = actor();
+  const payload = cleanPayload({
+    brandName: settings.brandName.trim().slice(0, 100),
+    heroTitle: (settings.heroTitle || '').slice(0, 180),
+    heroSubtitle: (settings.heroSubtitle || '').slice(0, 500),
+    heroBannerUrl: (settings.heroBannerUrl || '').slice(0, 1000),
+    hubIntroTitle: (settings.hubIntroTitle || '').slice(0, 180),
+    hubIntroBody: (settings.hubIntroBody || '').slice(0, 2000),
+    aboutTitle: (settings.aboutTitle || '').slice(0, 180),
+    aboutBody: (settings.aboutBody || '').slice(0, 4000),
+    techPillars: (settings.techPillars || []).slice(0, 8),
+    contactEmail: (settings.contactEmail || '').slice(0, 160),
+    contactPhone: (settings.contactPhone || '').slice(0, 80),
+    location: (settings.location || '').slice(0, 160),
+    socialLinks: (settings.socialLinks || []).slice(0, 10),
+    updatedBy: current.uid,
+    updatedAt: serverTimestamp(),
+  });
+  try {
+    await setDoc(doc(db, 'site_settings', settingId), payload);
+    await logActivity('update', 'site_settings', `Updated website configuration (${settingId})`, settingId);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `site_settings/${settingId}`);
+  }
+}
+
+export async function adminListUsers(): Promise<UserAccountRecord[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'users'), limit(150)));
+    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<UserAccountRecord, 'id'>) }));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'users');
+  }
+}
+
+export async function adminSaveUser(
+  input: Partial<UserAccountRecord> & { email: string; displayName: string },
+  existingId?: string,
+): Promise<string> {
+  const id = existingId || input.uid || safeId('usr');
+  const payload = cleanPayload({
+    uid: id,
+    email: input.email.trim().slice(0, 160),
+    displayName: input.displayName.trim().slice(0, 120),
+    photoUrl: (input.photoUrl || '').slice(0, 600),
+    role: input.role || 'viewer',
+    status: input.status || 'active',
+    notes: (input.notes || '').slice(0, 500),
+    updatedAt: serverTimestamp(),
+  });
+  try {
+    if (existingId) {
+      await updateDoc(doc(db, 'users', id), payload);
+      await logActivity('update', 'user', `Updated user access for ${input.email} (${input.role})`, id);
+    } else {
+      await setDoc(doc(db, 'users', id), {
+        ...payload,
+        createdAt: serverTimestamp(),
+      });
+      await logActivity('create', 'user', `Added user access record for ${input.email}`, id);
+    }
+    return id;
+  } catch (err) {
+    handleFirestoreError(err, existingId ? OperationType.UPDATE : OperationType.CREATE, `users/${id}`);
+  }
+}
+
+export async function adminDeleteUser(id: string, email: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'users', id));
+    await logActivity('delete', 'user', `Removed user record ${email}`, id);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `users/${id}`);
+  }
+}
+
+export async function adminListPermissions(): Promise<PermissionRuleRecord[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'permissions'), limit(20)));
+    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<PermissionRuleRecord, 'id'>) }));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'permissions');
+  }
+}
+
+export async function adminListActivityLogs(): Promise<ActivityLogRecord[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'activity_logs'), orderBy('createdAt', 'desc'), limit(100)));
+    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ActivityLogRecord, 'id'>) }));
+  } catch (err) {
+    // Fallback without orderBy if index isn't built yet
+    try {
+      const snap = await getDocs(query(collection(db, 'activity_logs'), limit(100)));
+      return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ActivityLogRecord, 'id'>) }));
+    } catch (innerErr) {
+      handleFirestoreError(innerErr, OperationType.LIST, 'activity_logs');
+    }
+  }
+}
+
+// ─── Media Assets Repository ──────────────────────────────────────────
+export async function adminListMediaAssets(): Promise<MediaAssetRecord[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'media_assets'), limit(250)));
+    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<MediaAssetRecord, 'id'>) }));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'media_assets');
+  }
+}
+
+export async function adminSaveMediaAsset(
+  input: Partial<MediaAssetRecord> & { label: string; kind: MediaAssetRecord['kind']; url: string },
+  existingId?: string,
+): Promise<string> {
+  const current = actor();
+  const id = existingId || safeId('asset');
+  const payload = cleanPayload({
+    label: input.label.trim().slice(0, 140),
+    kind: input.kind,
+    url: input.url.slice(0, 1000),
+    thumbnailUrl: (input.thumbnailUrl || input.url).slice(0, 1000),
+    storagePath: (input.storagePath || '').slice(0, 500),
+    mimeType: (input.mimeType || 'image/webp').slice(0, 100),
+    sizeBytes: input.sizeBytes,
+    projectId: (input.projectId || '').slice(0, 120),
+    updatedBy: current.uid,
+    updatedAt: serverTimestamp(),
+  });
+  try {
+    if (existingId) {
+      await updateDoc(doc(db, 'media_assets', id), payload);
+      await logActivity('update', 'media_asset', `Updated media asset "${input.label}"`, id);
+    } else {
+      await setDoc(doc(db, 'media_assets', id), {
+        ...payload,
+        createdBy: current.uid,
+        createdAt: serverTimestamp(),
+      });
+      await logActivity('upload', 'media_asset', `Added media asset "${input.label}" (${input.kind})`, id);
+    }
+    return id;
+  } catch (err) {
+    handleFirestoreError(err, existingId ? OperationType.UPDATE : OperationType.CREATE, `media_assets/${id}`);
+  }
+}
+
+export async function adminDeleteMediaAsset(id: string, label: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'media_assets', id));
+    await logActivity('delete', 'media_asset', `Deleted media asset "${label}"`, id);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `media_assets/${id}`);
+  }
+}
+
+// ─── Backup Export / Restore Snapshot ────────────────────────────────
+export async function adminExportBackupSnapshot(): Promise<Record<string, unknown>> {
+  const [categories, projects, albums, photos, updates, announcements, documents, mediaAssets, siteSettings] = await Promise.all([
+    adminListCategories(),
+    adminListProjects(),
+    adminListAlbums(),
+    adminListPhotos(),
+    adminListUpdates(),
+    adminListAnnouncements(),
+    adminListDocuments(),
+    adminListMediaAssets(),
+    getPublicSiteSettings(),
+  ]);
+  await logActivity('export', 'backup', `Exported JSON backup snapshot (${projects.length} projects, ${albums.length} albums, ${photos.length} photos).`);
+  return {
+    exportedAt: new Date().toISOString(),
+    schemaVersion: '1.1.0',
+    collections: {
+      categories,
+      projects,
+      albums,
+      photos,
+      updates,
+      announcements,
+      documents,
+      media_assets: mediaAssets,
+      site_settings: { public: siteSettings },
+    },
+  };
+}
+
+// ─── Super Admin Visual Customization (Draft / Published / Revisions) ─
+export async function getPublishedVisualConfig(): Promise<{
+  config: VisualSiteConfig;
+  revisionNumber: number;
+  label: string;
+  hasRemote: boolean;
+}> {
+  try {
+    const snap = await getDoc(doc(db, 'visual_configs', 'published'));
+    if (snap.exists()) {
+      const data = snap.data() as Omit<VisualConfigDocRecord, 'id'>;
+      return {
+        config: parseVisualConfigJson(data.configJson),
+        revisionNumber: typeof data.revisionNumber === 'number' ? data.revisionNumber : 1,
+        label: data.label || 'Published Theme',
+        hasRemote: true,
+      };
+    }
+  } catch (err) {
+    console.warn('Published visual config fallback used:', err);
+  }
+  return {
+    config: DEFAULT_VISUAL_CONFIG,
+    revisionNumber: 0,
+    label: DEFAULT_VISUAL_CONFIG.presetName,
+    hasRemote: false,
+  };
+}
+
+export async function adminGetVisualEditorState(): Promise<{
+  draft: VisualSiteConfig;
+  published: VisualSiteConfig;
+  draftRevisionNumber: number;
+  publishedRevisionNumber: number;
+  hasDraftDoc: boolean;
+  revisions: VisualRevisionRecord[];
+}> {
+  try {
+    const [draftSnap, pubSnap, revSnap] = await Promise.all([
+      getDoc(doc(db, 'visual_configs', 'draft')),
+      getDoc(doc(db, 'visual_configs', 'published')),
+      getDocs(query(collection(db, 'visual_revisions'), orderBy('revisionNumber', 'desc'), limit(25))),
+    ]);
+
+    const publishedData = pubSnap.exists()
+      ? (pubSnap.data() as Omit<VisualConfigDocRecord, 'id'>)
+      : null;
+    const published = publishedData
+      ? parseVisualConfigJson(publishedData.configJson)
+      : DEFAULT_VISUAL_CONFIG;
+    const publishedRevisionNumber = publishedData?.revisionNumber ?? 0;
+
+    const draftData = draftSnap.exists()
+      ? (draftSnap.data() as Omit<VisualConfigDocRecord, 'id'>)
+      : null;
+    const draft = draftData
+      ? parseVisualConfigJson(draftData.configJson)
+      : published;
+    const draftRevisionNumber = draftData?.revisionNumber ?? publishedRevisionNumber;
+
+    const revisions = revSnap.docs.map((d) => ({
+      id: d.id,
+      ...(d.data() as Omit<VisualRevisionRecord, 'id'>),
+    }));
+
+    return {
+      draft,
+      published,
+      draftRevisionNumber,
+      publishedRevisionNumber,
+      hasDraftDoc: draftSnap.exists(),
+      revisions,
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, 'visual_configs');
+  }
+}
+
+export async function adminSaveDraftVisualConfig(
+  config: VisualSiteConfig,
+  label: string,
+  revisionNumber: number,
+): Promise<void> {
+  const current = actor();
+  if (current.uid === 'anonymous') {
+    throw new Error('Authentication required to save visual draft.');
+  }
+  const configJson = serializeVisualConfig(config);
+  try {
+    await setDoc(doc(db, 'visual_configs', 'draft'), {
+      schemaVersion: 1,
+      status: 'draft',
+      label: (label.trim() || config.presetName || 'Draft Theme').slice(0, 120),
+      revisionNumber: Math.max(0, Math.round(revisionNumber)),
+      configJson,
+      updatedBy: current.uid,
+      updatedAt: serverTimestamp(),
+    });
+    await logActivity('save_draft', 'visual_config', `Saved visual editor draft "${label || config.presetName}"`, 'draft');
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'visual_configs/draft');
+  }
+}
+
+export async function adminPublishVisualConfig(
+  config: VisualSiteConfig,
+  nextRevisionNumber: number,
+  label: string,
+  summary: string,
+): Promise<string> {
+  const current = actor();
+  if (current.uid === 'anonymous' || !current.email || current.email === 'unknown') {
+    throw new Error('Verified Super Admin authentication required to publish visual changes.');
+  }
+  const configJson = serializeVisualConfig(config);
+  const safeRev = Math.max(1, Math.round(nextRevisionNumber));
+  const safeLabel = (label.trim() || config.presetName || `Revision ${safeRev}`).slice(0, 120);
+  const safeSummary = (summary.trim() || `Published visual layout revision ${safeRev}`).slice(0, 300);
+  const revId = safeId(`rev-${safeRev}`);
+
+  try {
+    const batch = writeBatch(db);
+    // Keep draft and published synchronized on publish
+    batch.set(doc(db, 'visual_configs', 'draft'), {
+      schemaVersion: 1,
+      status: 'draft',
+      label: safeLabel,
+      revisionNumber: safeRev,
+      configJson,
+      updatedBy: current.uid,
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'visual_configs', 'published'), {
+      schemaVersion: 1,
+      status: 'published',
+      label: safeLabel,
+      revisionNumber: safeRev,
+      configJson,
+      updatedBy: current.uid,
+      updatedAt: serverTimestamp(),
+      publishedAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'visual_revisions', revId), {
+      revisionNumber: safeRev,
+      label: safeLabel,
+      summary: safeSummary,
+      configJson,
+      publishedBy: current.uid,
+      publishedByEmail: current.email.slice(0, 160),
+      createdAt: serverTimestamp(),
+    });
+    await batch.commit();
+    await logActivity('publish', 'visual_config', `Published visual revision v${safeRev}: ${safeSummary}`, revId);
+    return revId;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'visual_configs/published');
+  }
+}
+
+/* ─── Three-Tier AI Intelligent Update Management ───────────────────── */
+
+export async function adminListAiUpdateRecords(): Promise<AiUpdateRecord[]> {
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'ai_update_records'), orderBy('createdAt', 'desc'), limit(200)),
+    );
+    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AiUpdateRecord, 'id'>) }));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'ai_update_records');
+  }
+}
+
+export async function adminSaveAiUpdateRecord(
+  input: Omit<AiUpdateRecord, 'id' | 'createdBy' | 'updatedBy' | 'createdAt' | 'updatedAt'> & { id?: string },
+  existingId?: string,
+): Promise<string> {
+  const current = actor();
+  const id = existingId || input.id || safeId('aiupd');
+  const payload = cleanPayload({
+    fingerprint: input.fingerprint.slice(0, 160),
+    title: input.title.trim().slice(0, 180),
+    targetProjectId: input.targetProjectId.slice(0, 128),
+    targetProjectTitle: (input.targetProjectTitle || 'Unassigned').slice(0, 140),
+    targetEntityType: input.targetEntityType,
+    targetEntityId: input.targetEntityId ? input.targetEntityId.slice(0, 128) : undefined,
+    sourceType: input.sourceType,
+    sourceRef: (input.sourceRef || '').slice(0, 240),
+    responsibleTier: input.responsibleTier,
+    classification: input.classification,
+    approvalStatus: input.approvalStatus,
+    scopeCheck: input.scopeCheck,
+    summary: (input.summary || '').slice(0, 500),
+    rationale: (input.rationale || '').slice(0, 1000),
+    originalSnapshotJson: input.originalSnapshotJson ? input.originalSnapshotJson.slice(0, 20000) : undefined,
+    proposedPatchJson: (input.proposedPatchJson || '{}').slice(0, 20000),
+    errorDetails: input.errorDetails ? input.errorDetails.slice(0, 1000) : undefined,
+    stagedDraftId: input.stagedDraftId ? input.stagedDraftId.slice(0, 128) : undefined,
+    updatedBy: current.uid,
+    updatedAt: serverTimestamp(),
+  });
+
+  try {
+    if (existingId) {
+      await updateDoc(doc(db, 'ai_update_records', id), payload);
+    } else {
+      await setDoc(doc(db, 'ai_update_records', id), {
+        ...payload,
+        createdBy: current.uid,
+        createdAt: serverTimestamp(),
+      });
+    }
+    return id;
+  } catch (err) {
+    handleFirestoreError(
+      err,
+      existingId ? OperationType.UPDATE : OperationType.CREATE,
+      `ai_update_records/${id}`,
+    );
+  }
+}
+
+export async function adminDeleteAiUpdateRecord(id: string, title: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'ai_update_records', id));
+    await logActivity('delete', 'ai_update_record', `Removed AI update record "${title}"`, id);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `ai_update_records/${id}`);
+  }
+}
+
+export async function adminApplyEntityPatch(params: {
+  entityType: AiUpdateTargetType;
+  entityId: string;
+  patch: Record<string, unknown>;
+  reason: string;
+}): Promise<void> {
+  const current = actor();
+  const collectionName =
+    params.entityType === 'project'
+      ? 'projects'
+      : params.entityType === 'update'
+        ? 'updates'
+        : params.entityType === 'announcement'
+          ? 'announcements'
+          : 'documents';
+
+  const safePatch = cleanPayload({
+    ...params.patch,
+    updatedBy: current.uid,
+    updatedAt: serverTimestamp(),
+  });
+
+  try {
+    await updateDoc(doc(db, collectionName, params.entityId), safePatch);
+    await logActivity('ai_apply', params.entityType, params.reason.slice(0, 380), params.entityId);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `${collectionName}/${params.entityId}`);
+  }
+}
+
+

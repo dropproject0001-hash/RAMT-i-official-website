@@ -1,0 +1,381 @@
+{
+  "entities": {
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Authorized Super Admin account marker used by security rules.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "enum": ["super_admin"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "role", "createdAt", "updatedAt"]
+    },
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Registered account profile for future collaborators and restricted document access.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "photoUrl": { "type": "string", "maxLength": 600 },
+        "role": { "type": "string", "enum": ["super_admin", "editor", "viewer"] },
+        "status": { "type": "string", "enum": ["active", "suspended"] },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "role", "status", "createdAt", "updatedAt"]
+    },
+    "PermissionRule": {
+      "title": "PermissionRule",
+      "description": "Role permission matrix entry for future delegated admins.",
+      "type": "object",
+      "properties": {
+        "role": { "type": "string", "enum": ["super_admin", "editor", "viewer"] },
+        "label": { "type": "string", "maxLength": 100 },
+        "description": { "type": "string", "maxLength": 300 },
+        "capabilities": { "type": "array", "description": "Bounded list of capability strings (max 20)." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["role", "label", "capabilities", "createdAt", "updatedAt"]
+    },
+    "Category": {
+      "title": "Category",
+      "description": "Dynamic project category.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "slug": { "type": "string", "minLength": 1, "maxLength": 120, "pattern": "^[a-z0-9\\-]+$" },
+        "description": { "type": "string", "maxLength": 600 },
+        "coverUrl": { "type": "string", "maxLength": 1000 },
+        "logoUrl": { "type": "string", "maxLength": 1000 },
+        "order": { "type": "integer" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "slug", "order", "createdBy", "updatedBy", "createdAt", "updatedAt"]
+    },
+    "Project": {
+      "title": "Project",
+      "description": "Innovation or engineering project with public/private lifecycle.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "slug": { "type": "string", "minLength": 1, "maxLength": 140, "pattern": "^[a-z0-9\\-]+$" },
+        "tagline": { "type": "string", "maxLength": 200 },
+        "shortDescription": { "type": "string", "maxLength": 400 },
+        "fullDescription": { "type": "string", "maxLength": 8000 },
+        "categoryId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "categoryName": { "type": "string", "maxLength": 120 },
+        "developmentStatus": { "type": "string", "enum": ["Concept", "In Development", "Active", "Completed", "Maintenance"] },
+        "publicationStatus": { "type": "string", "enum": ["draft", "private", "published", "archived"] },
+        "featured": { "type": "boolean" },
+        "innovationHighlight": { "type": "boolean" },
+        "versionLabel": { "type": "string", "maxLength": 60 },
+        "year": { "type": "string", "maxLength": 20 },
+        "logoUrl": { "type": "string", "maxLength": 1000 },
+        "bannerUrl": { "type": "string", "maxLength": 1000 },
+        "thumbnailUrl": { "type": "string", "maxLength": 1000 },
+        "objectives": { "type": "array", "description": "Up to 20 short objectives." },
+        "features": { "type": "array", "description": "Up to 30 feature bullets." },
+        "specs": { "type": "array", "description": "Up to 30 key/value technical spec items." },
+        "milestones": { "type": "array", "description": "Up to 30 development timeline milestones." },
+        "videos": { "type": "array", "description": "Up to 8 video demonstration items." },
+        "internalNotes": { "type": "string", "maxLength": 3000 },
+        "order": { "type": "integer" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "slug", "shortDescription", "categoryId", "categoryName", "developmentStatus", "publicationStatus", "featured", "innovationHighlight", "order", "createdBy", "updatedBy", "createdAt", "updatedAt"]
+    },
+    "Album": {
+      "title": "Album",
+      "description": "Photo album linked to a project.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "projectId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "projectTitle": { "type": "string", "maxLength": 140 },
+        "coverUrl": { "type": "string", "maxLength": 1000 },
+        "visibility": { "type": "string", "enum": ["public", "private"] },
+        "publicationStatus": { "type": "string", "enum": ["draft", "private", "published", "archived"] },
+        "featured": { "type": "boolean" },
+        "photoCount": { "type": "integer" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "projectId", "visibility", "publicationStatus", "featured", "photoCount", "createdBy", "updatedBy", "createdAt", "updatedAt"]
+    },
+    "Photo": {
+      "title": "Photo",
+      "description": "Photograph inside an album.",
+      "type": "object",
+      "properties": {
+        "albumId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "projectId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "url": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "thumbnailUrl": { "type": "string", "maxLength": 1000 },
+        "storagePath": { "type": "string", "maxLength": 500 },
+        "caption": { "type": "string", "maxLength": 400 },
+        "altText": { "type": "string", "maxLength": 240 },
+        "mimeType": { "type": "string", "maxLength": 80 },
+        "sizeBytes": { "type": "integer" },
+        "width": { "type": "integer" },
+        "height": { "type": "integer" },
+        "order": { "type": "integer" },
+        "visibility": { "type": "string", "enum": ["public", "private"] },
+        "publicationStatus": { "type": "string", "enum": ["draft", "private", "published", "archived"] },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["albumId", "projectId", "url", "order", "visibility", "publicationStatus", "createdBy", "updatedBy", "createdAt", "updatedAt"]
+    },
+    "ProjectUpdate": {
+      "title": "ProjectUpdate",
+      "description": "Development journal entry or project update.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "projectId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "projectTitle": { "type": "string", "maxLength": 140 },
+        "updateCategory": { "type": "string", "maxLength": 80 },
+        "summary": { "type": "string", "maxLength": 400 },
+        "content": { "type": "string", "maxLength": 8000 },
+        "displayDate": { "type": "string", "maxLength": 40 },
+        "scheduledDate": { "type": "string", "maxLength": 40 },
+        "attachments": { "type": "array", "description": "Up to 12 image URLs." },
+        "milestones": { "type": "array", "description": "Up to 15 milestone labels." },
+        "publicationStatus": { "type": "string", "enum": ["draft", "private", "published", "archived"] },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "projectId", "updateCategory", "displayDate", "publicationStatus", "createdBy", "updatedBy", "createdAt", "updatedAt"]
+    },
+    "Announcement": {
+      "title": "Announcement",
+      "description": "Hub-wide announcement banner or notice.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "body": { "type": "string", "maxLength": 1200 },
+        "displayDate": { "type": "string", "maxLength": 40 },
+        "linkUrl": { "type": "string", "maxLength": 500 },
+        "publicationStatus": { "type": "string", "enum": ["draft", "private", "published", "archived"] },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "body", "displayDate", "publicationStatus", "createdBy", "updatedBy", "createdAt", "updatedAt"]
+    },
+    "RepositoryDocument": {
+      "title": "RepositoryDocument",
+      "description": "Technical document metadata classified as Private, Public, or Restricted.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "projectId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "projectTitle": { "type": "string", "maxLength": 140 },
+        "docType": { "type": "string", "maxLength": 80 },
+        "fileName": { "type": "string", "maxLength": 240 },
+        "mimeType": { "type": "string", "maxLength": 120 },
+        "sizeBytes": { "type": "integer" },
+        "fileUrl": { "type": "string", "maxLength": 1000 },
+        "storagePath": { "type": "string", "maxLength": 500 },
+        "visibility": { "type": "string", "enum": ["private", "public", "restricted"] },
+        "publicationStatus": { "type": "string", "enum": ["draft", "private", "published", "archived"] },
+        "allowedEmails": { "type": "array", "description": "Up to 30 verified emails for restricted access." },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "projectId", "docType", "visibility", "publicationStatus", "createdBy", "updatedBy", "createdAt", "updatedAt"]
+    },
+    "Inquiry": {
+      "title": "Inquiry",
+      "description": "Public contact inquiry submitted to the Super Admin inbox.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "projectRef": { "type": "string", "maxLength": 140 },
+        "message": { "type": "string", "minLength": 5, "maxLength": 3000 },
+        "status": { "type": "string", "enum": ["new", "read", "replied", "archived"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "email", "subject", "message", "status", "createdAt", "updatedAt"]
+    },
+    "SiteSettings": {
+      "title": "SiteSettings",
+      "description": "Website content management document (public copy or private system config).",
+      "type": "object",
+      "properties": {
+        "brandName": { "type": "string", "maxLength": 100 },
+        "heroTitle": { "type": "string", "maxLength": 180 },
+        "heroSubtitle": { "type": "string", "maxLength": 500 },
+        "heroBannerUrl": { "type": "string", "maxLength": 1000 },
+        "hubIntroTitle": { "type": "string", "maxLength": 180 },
+        "hubIntroBody": { "type": "string", "maxLength": 2000 },
+        "aboutTitle": { "type": "string", "maxLength": 180 },
+        "aboutBody": { "type": "string", "maxLength": 4000 },
+        "techPillars": { "type": "array", "description": "Up to 8 technology research pillar objects." },
+        "contactEmail": { "type": "string", "maxLength": 160 },
+        "contactPhone": { "type": "string", "maxLength": 80 },
+        "location": { "type": "string", "maxLength": 160 },
+        "socialLinks": { "type": "array", "description": "Up to 10 external link objects." },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["brandName", "updatedBy", "updatedAt"]
+    },
+    "ActivityLog": {
+      "title": "ActivityLog",
+      "description": "Immutable administrative audit record.",
+      "type": "object",
+      "properties": {
+        "action": { "type": "string", "maxLength": 80 },
+        "entityType": { "type": "string", "maxLength": 60 },
+        "entityId": { "type": "string", "maxLength": 128 },
+        "summary": { "type": "string", "maxLength": 400 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorEmail": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["action", "entityType", "summary", "actorUid", "actorEmail", "createdAt"]
+    },
+    "SystemMeta": {
+      "title": "SystemMeta",
+      "description": "Internal setup sentinel preventing duplicate initialization.",
+      "type": "object",
+      "properties": {
+        "initialized": { "type": "boolean" },
+        "version": { "type": "string", "maxLength": 40 },
+        "initializedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["initialized", "updatedAt"]
+    },
+    "MediaAsset": {
+      "title": "MediaAsset",
+      "description": "Standalone asset uploaded to the Admin Media Library.",
+      "type": "object",
+      "properties": {
+        "label": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "kind": { "type": "string", "enum": ["Logo", "Banner", "Photo", "Video", "Branding"] },
+        "url": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "thumbnailUrl": { "type": "string", "maxLength": 1000 },
+        "storagePath": { "type": "string", "maxLength": 500 },
+        "mimeType": { "type": "string", "maxLength": 120 },
+        "sizeBytes": { "type": "integer" },
+        "projectId": { "type": "string", "maxLength": 128 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["label", "kind", "url", "createdBy", "updatedBy", "createdAt", "updatedAt"]
+    },
+    "VisualConfig": {
+      "title": "VisualConfig",
+      "description": "Website visual customization document separating private draft from published configuration.",
+      "type": "object",
+      "properties": {
+        "schemaVersion": { "type": "integer" },
+        "status": { "type": "string", "enum": ["draft", "published"] },
+        "label": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "revisionNumber": { "type": "integer" },
+        "configJson": { "type": "string", "minLength": 2, "maxLength": 80000 },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "publishedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["schemaVersion", "status", "label", "revisionNumber", "configJson", "updatedBy", "updatedAt"]
+    },
+    "VisualRevision": {
+      "title": "VisualRevision",
+      "description": "Immutable historical snapshot created whenever the Super Admin publishes visual changes.",
+      "type": "object",
+      "properties": {
+        "revisionNumber": { "type": "integer" },
+        "label": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "summary": { "type": "string", "maxLength": 300 },
+        "configJson": { "type": "string", "minLength": 2, "maxLength": 80000 },
+        "publishedBy": { "type": "string", "maxLength": 128 },
+        "publishedByEmail": { "type": "string", "format": "email", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["revisionNumber", "label", "summary", "configJson", "publishedBy", "publishedByEmail", "createdAt"]
+    },
+    "AiUpdateRecord": {
+      "title": "AiUpdateRecord",
+      "description": "Super Admin-only record for the Three-Tier AI Intelligent Update Management System queue, provenance, validation classification, and rollback snapshot.",
+      "type": "object",
+      "properties": {
+        "fingerprint": { "type": "string", "minLength": 4, "maxLength": 160 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "targetProjectId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetProjectTitle": { "type": "string", "maxLength": 140 },
+        "targetEntityType": { "type": "string", "enum": ["project", "update", "announcement", "document"] },
+        "targetEntityId": { "type": "string", "maxLength": 128 },
+        "sourceType": { "type": "string", "enum": ["firestore_audit", "google_drive", "owner_notes"] },
+        "sourceRef": { "type": "string", "maxLength": 240 },
+        "responsibleTier": { "type": "string", "enum": ["tier_1_monitor", "tier_2_organizer", "tier_3_implementer"] },
+        "classification": { "type": "string", "enum": ["VERIFIED", "PENDING_VALIDATION", "DUPLICATE", "CONFLICTING", "REQUIRES_APPROVAL", "SUCCESSFULLY_IMPLEMENTED", "FAILED"] },
+        "approvalStatus": { "type": "string", "enum": ["not_required", "pending", "approved", "rejected", "rolled_back"] },
+        "scopeCheck": { "type": "string", "enum": ["routine_content", "protected_scope_blocked"] },
+        "summary": { "type": "string", "maxLength": 500 },
+        "rationale": { "type": "string", "maxLength": 1000 },
+        "originalSnapshotJson": { "type": "string", "maxLength": 20000 },
+        "proposedPatchJson": { "type": "string", "maxLength": 20000 },
+        "errorDetails": { "type": "string", "maxLength": 1000 },
+        "stagedDraftId": { "type": "string", "maxLength": 128 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["fingerprint", "title", "targetProjectId", "targetProjectTitle", "targetEntityType", "sourceType", "responsibleTier", "classification", "approvalStatus", "scopeCheck", "summary", "proposedPatchJson", "createdBy", "updatedBy", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": { "schema": { "$ref": "#/entities/AdminRecord" }, "description": "Verified Super Admin marker documents." },
+    "/users/{uid}": { "schema": { "$ref": "#/entities/UserAccount" }, "description": "User accounts and roles." },
+    "/permissions/{permissionId}": { "schema": { "$ref": "#/entities/PermissionRule" }, "description": "RBAC permission definitions." },
+    "/categories/{categoryId}": { "schema": { "$ref": "#/entities/Category" }, "description": "Dynamic project categories." },
+    "/projects/{projectId}": { "schema": { "$ref": "#/entities/Project" }, "description": "Innovation projects." },
+    "/albums/{albumId}": { "schema": { "$ref": "#/entities/Album" }, "description": "Project photo albums." },
+    "/photos/{photoId}": { "schema": { "$ref": "#/entities/Photo" }, "description": "Individual gallery photos." },
+    "/updates/{updateId}": { "schema": { "$ref": "#/entities/ProjectUpdate" }, "description": "Project development journal updates." },
+    "/announcements/{announcementId}": { "schema": { "$ref": "#/entities/Announcement" }, "description": "Hub announcements." },
+    "/documents/{documentId}": { "schema": { "$ref": "#/entities/RepositoryDocument" }, "description": "Technical document vault metadata." },
+    "/inquiries/{inquiryId}": { "schema": { "$ref": "#/entities/Inquiry" }, "description": "Public contact inquiries." },
+    "/site_settings/{settingId}": { "schema": { "$ref": "#/entities/SiteSettings" }, "description": "Website content and system settings." },
+    "/activity_logs/{logId}": { "schema": { "$ref": "#/entities/ActivityLog" }, "description": "Immutable admin audit log." },
+    "/system_meta/{metaId}": { "schema": { "$ref": "#/entities/SystemMeta" }, "description": "Internal seed/system sentinel." },
+    "/media_assets/{assetId}": { "schema": { "$ref": "#/entities/MediaAsset" }, "description": "Private Admin Media Library asset index." },
+    "/visual_configs/{configId}": { "schema": { "$ref": "#/entities/VisualConfig" }, "description": "Draft (Super Admin only) and Published (public read) visual editor configurations." },
+    "/visual_revisions/{revisionId}": { "schema": { "$ref": "#/entities/VisualRevision" }, "description": "Immutable published revision history for rollback and restore." },
+    "/ai_update_records/{recordId}": { "schema": { "$ref": "#/entities/AiUpdateRecord" }, "description": "Private Super Admin queue and audit trail for the Three-Tier AI Intelligent Update Management System." }
+  }
+}

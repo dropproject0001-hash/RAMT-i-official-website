@@ -1,0 +1,184 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    // ─── Identity & Validation Helpers ───────────────────────────────
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isSuperAdmin() {
+      return isVerified() && request.auth.token.email == 'dropproject0001@gmail.com';
+    }
+
+    function isValidSegment(seg) {
+      return seg is string
+        && seg.size() >= 1
+        && seg.size() <= 128
+        && seg.matches('^[a-zA-Z0-9._\\-]+$');
+    }
+
+    function isUnderBytes(maxBytes) {
+      return request.resource != null && request.resource.size > 0 && request.resource.size <= maxBytes;
+    }
+
+    function isImage() {
+      return request.resource != null
+        && request.resource.contentType.matches('image/(jpeg|jpg|png|webp)');
+    }
+
+    function isVideo() {
+      return request.resource != null
+        && request.resource.contentType.matches('video/(mp4|webm|ogg|quicktime)');
+    }
+
+    function isDocumentOrImage() {
+      return request.resource != null && (
+        request.resource.contentType in [
+          'application/pdf',
+          'application/msword',
+          'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+          'application/vnd.ms-excel',
+          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          'text/plain',
+          'text/csv',
+          'text/markdown'
+        ]
+        || request.resource.contentType.matches('image/(jpeg|jpg|png|webp)')
+      );
+    }
+
+    // ─── Public Project Media (Public Read · Super Admin Write) ──────
+    match /projects/{projectId}/logos/{fileName} {
+      allow read: if isValidSegment(projectId) && isValidSegment(fileName);
+      allow create, update: if isSuperAdmin()
+        && isValidSegment(projectId)
+        && isValidSegment(fileName)
+        && isImage()
+        && isUnderBytes(12 * 1024 * 1024);
+      allow delete: if isSuperAdmin() && isValidSegment(projectId) && isValidSegment(fileName);
+    }
+
+    match /projects/{projectId}/banners/{fileName} {
+      allow read: if isValidSegment(projectId) && isValidSegment(fileName);
+      allow create, update: if isSuperAdmin()
+        && isValidSegment(projectId)
+        && isValidSegment(fileName)
+        && isImage()
+        && isUnderBytes(12 * 1024 * 1024);
+      allow delete: if isSuperAdmin() && isValidSegment(projectId) && isValidSegment(fileName);
+    }
+
+    match /projects/{projectId}/videos/{fileName} {
+      allow read: if isValidSegment(projectId) && isValidSegment(fileName);
+      allow create, update: if isSuperAdmin()
+        && isValidSegment(projectId)
+        && isValidSegment(fileName)
+        && isVideo()
+        && isUnderBytes(80 * 1024 * 1024);
+      allow delete: if isSuperAdmin() && isValidSegment(projectId) && isValidSegment(fileName);
+    }
+
+    match /projects/{projectId}/albums/{albumId}/{fileName} {
+      allow read: if isValidSegment(projectId) && isValidSegment(albumId) && isValidSegment(fileName);
+      allow create, update: if isSuperAdmin()
+        && isValidSegment(projectId)
+        && isValidSegment(albumId)
+        && isValidSegment(fileName)
+        && isImage()
+        && isUnderBytes(12 * 1024 * 1024);
+      allow delete: if isSuperAdmin()
+        && isValidSegment(projectId)
+        && isValidSegment(albumId)
+        && isValidSegment(fileName);
+    }
+
+    match /projects/{projectId}/albums/{albumId}/thumbs/{fileName} {
+      allow read: if isValidSegment(projectId) && isValidSegment(albumId) && isValidSegment(fileName);
+      allow create, update: if isSuperAdmin()
+        && isValidSegment(projectId)
+        && isValidSegment(albumId)
+        && isValidSegment(fileName)
+        && isImage()
+        && isUnderBytes(12 * 1024 * 1024);
+      allow delete: if isSuperAdmin()
+        && isValidSegment(projectId)
+        && isValidSegment(albumId)
+        && isValidSegment(fileName);
+    }
+
+    // ─── Document Isolation Zones ────────────────────────────────────
+    // Public documents — readable by visitors, writable only by Super Admin
+    match /projects/{projectId}/documents/public/{fileName} {
+      allow read: if isValidSegment(projectId) && isValidSegment(fileName);
+      allow create, update: if isSuperAdmin()
+        && isValidSegment(projectId)
+        && isValidSegment(fileName)
+        && isDocumentOrImage()
+        && isUnderBytes(25 * 1024 * 1024);
+      allow delete: if isSuperAdmin() && isValidSegment(projectId) && isValidSegment(fileName);
+    }
+
+    // Restricted documents — verified signed-in users may read; Super Admin writes
+    match /projects/{projectId}/documents/restricted/{fileName} {
+      allow read: if isVerified() && isValidSegment(projectId) && isValidSegment(fileName);
+      allow create, update: if isSuperAdmin()
+        && isValidSegment(projectId)
+        && isValidSegment(fileName)
+        && isDocumentOrImage()
+        && isUnderBytes(25 * 1024 * 1024);
+      allow delete: if isSuperAdmin() && isValidSegment(projectId) && isValidSegment(fileName);
+    }
+
+    // Private documents — strictly Super Admin only (read, write, delete)
+    match /projects/{projectId}/documents/private/{fileName} {
+      allow read: if isSuperAdmin() && isValidSegment(projectId) && isValidSegment(fileName);
+      allow create, update: if isSuperAdmin()
+        && isValidSegment(projectId)
+        && isValidSegment(fileName)
+        && isDocumentOrImage()
+        && isUnderBytes(25 * 1024 * 1024);
+      allow delete: if isSuperAdmin() && isValidSegment(projectId) && isValidSegment(fileName);
+    }
+
+    // Legacy unzoned document path — locked to Super Admin only until migrated
+    match /projects/{projectId}/documents/{fileName} {
+      allow read: if isSuperAdmin() && isValidSegment(projectId) && isValidSegment(fileName);
+      allow create, update: if false;
+      allow delete: if isSuperAdmin() && isValidSegment(projectId) && isValidSegment(fileName);
+    }
+
+    // ─── Site Branding & Reusable Public Media ───────────────────────
+    match /site/{folder}/{fileName} {
+      allow read: if folder in ['branding', 'banners', 'media'] && isValidSegment(fileName);
+      allow create, update: if isSuperAdmin()
+        && folder in ['branding', 'banners', 'media']
+        && isValidSegment(fileName)
+        && isImage()
+        && isUnderBytes(12 * 1024 * 1024);
+      allow delete: if isSuperAdmin()
+        && folder in ['branding', 'banners', 'media']
+        && isValidSegment(fileName);
+    }
+
+    // ─── Super Admin Diagnostic Health-Check Zone ────────────────────
+    match /_healthcheck/{fileName} {
+      allow read: if isSuperAdmin() && isValidSegment(fileName);
+      allow create, update: if isSuperAdmin()
+        && isValidSegment(fileName)
+        && request.resource.contentType == 'text/plain'
+        && isUnderBytes(4096);
+      allow delete: if isSuperAdmin() && isValidSegment(fileName);
+    }
+
+    // ─── Global Default-Deny Safety Net ──────────────────────────────
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}
