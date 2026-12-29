@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
-import { Bell, BookOpen, Download, Home, LayoutGrid, Mail, Search, Volume2, VolumeX, X } from 'lucide-react';
+import { Bell, BookOpen, Download, Home, LayoutGrid, Mail, Moon, Search, Sun, Volume2, VolumeX, X } from 'lucide-react';
 import { getPublicSiteSettings } from '../lib/repository';
 import type { DocumentRecord, SiteSettingsRecord } from '../lib/types';
 import { useVisualConfig } from '../contexts/VisualConfigContext';
@@ -13,6 +13,8 @@ import { DocumentViewerModal } from './DocumentViewerModal';
 import { ExecutiveSubscriptionModal } from './ExecutiveSubscriptionModal';
 import { DirectAppDownloadModal } from './DirectAppDownloadModal';
 import { AppearanceDrawer } from './editorial/AppearanceDrawer';
+import { SoftwareNotificationBell } from './SoftwareNotificationBell';
+import { RamtiDualFlags } from './editorial/CountryFlags';
 
 const OFFICIAL_SITE_URL = 'https://ramti-official-website.vercel.app/';
 
@@ -53,9 +55,11 @@ export const PublicHeaderBar: React.FC<{
   onOpenAppearance,
   onOpenSubscription,
   onOpenDirectInstaller,
+  onToggleTheme: onToggleThemeProp,
 }) => {
   const location = useLocation();
-  const { isLight } = useTheme();
+  const { isLight, toggleTheme } = useTheme();
+  const handleToggleTheme = onToggleThemeProp ?? toggleTheme;
   const { prefs: soundPrefs, setEnabled: setSoundEnabled } = useSound();
   const [scrolled, setScrolled] = useState(false);
 
@@ -96,18 +100,25 @@ export const PublicHeaderBar: React.FC<{
           : '1px solid var(--rule)',
       }}
     >
-      <div className="max-w-[1440px] mx-auto h-full px-5 sm:px-10 flex items-center justify-between gap-8">
-        {/* Zone 1: Clean Single-Element Wordmark */}
+      <div className="max-w-[1440px] mx-auto h-full px-3.5 sm:px-10 flex items-center justify-between gap-2 sm:gap-4 lg:gap-8">
+        {/* Zone 1: Clean Wordmark with Philippine & USA National Flags */}
         {isPreview ? (
-          <span className="font-display font-semibold text-xl tracking-[-0.03em] whitespace-nowrap shrink-0">
-            RAMTi<span style={{ color: 'var(--accent)' }}>.</span>
+          <span className="inline-flex items-center gap-2 sm:gap-2.5 font-display font-semibold text-lg sm:text-xl tracking-[-0.03em] whitespace-nowrap shrink-0">
+            <span>
+              RAMTi<span style={{ color: 'var(--accent)' }}>.</span>
+            </span>
+            <RamtiDualFlags />
           </span>
         ) : (
           <Link
             to="/"
-            className="font-display font-semibold text-xl tracking-[-0.03em] whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-2 sm:gap-2.5 font-display font-semibold text-lg sm:text-xl tracking-[-0.03em] whitespace-nowrap shrink-0"
+            aria-label="RAMTi Home — Philippines and USA"
           >
-            RAMTi<span style={{ color: 'var(--accent)' }}>.</span>
+            <span>
+              RAMTi<span style={{ color: 'var(--accent)' }}>.</span>
+            </span>
+            <RamtiDualFlags />
           </Link>
         )}
 
@@ -155,7 +166,7 @@ export const PublicHeaderBar: React.FC<{
         </nav>
 
         {/* Zone 3: Minimal Right Controls & 1 Primary Action */}
-        <div className="flex items-center gap-4 text-[13px] font-medium shrink-0">
+        <div className="flex items-center gap-2 sm:gap-4 text-[13px] font-medium shrink-0">
           {!isPreview && (
             <>
               <button
@@ -167,13 +178,38 @@ export const PublicHeaderBar: React.FC<{
                 <Search className="h-3.5 w-3.5" />
                 <span className="hidden lg:inline">Search</span>
               </button>
+              <SoftwareNotificationBell />
+              <button
+                type="button"
+                onClick={handleToggleTheme}
+                data-testid="theme-mode-toggle"
+                aria-label={isLight ? 'Switch to Dark Mode' : 'Switch to Light Mode'}
+                aria-pressed={!isLight}
+                title={isLight ? 'Switch to Dark Mode' : 'Switch to Light Mode'}
+                className="inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 border text-[12px] font-medium transition-opacity hover:opacity-75 whitespace-nowrap shrink-0"
+                style={{
+                  borderColor: useOverlayLightText ? 'rgba(255,255,255,0.28)' : 'var(--rule-strong)',
+                }}
+              >
+                {isLight ? (
+                  <>
+                    <Moon className="h-3.5 w-3.5 shrink-0" />
+                    <span className="hidden sm:inline">Dark</span>
+                  </>
+                ) : (
+                  <>
+                    <Sun className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                    <span className="hidden sm:inline">Light</span>
+                  </>
+                )}
+              </button>
               <button
                 type="button"
                 onClick={() => onOpenAppearance?.()}
                 data-testid="open-appearance-btn"
                 className="hidden sm:inline-block hover:opacity-60 transition-opacity whitespace-nowrap shrink-0"
               >
-                Appearance
+                Finishes
               </button>
               <button
                 type="button"
@@ -192,7 +228,7 @@ export const PublicHeaderBar: React.FC<{
                 type="button"
                 onClick={() => onOpenSubscription?.()}
                 data-testid="nav-subscribe-btn"
-                className="px-4 py-2 text-[12px] font-medium tracking-wide transition-opacity hover:opacity-85 whitespace-nowrap shrink-0"
+                className="px-2.5 sm:px-4 py-1.5 sm:py-2 text-[11px] sm:text-[12px] font-medium tracking-wide transition-opacity hover:opacity-85 whitespace-nowrap shrink-0"
                 style={{
                   backgroundColor: useOverlayLightText
                     ? '#ffffff'
@@ -259,6 +295,15 @@ export const PublicHeaderBar: React.FC<{
           </Link>
 
           <div className="pt-4 border-t border-white/15 space-y-3 text-sm">
+            <button
+              type="button"
+              onClick={handleToggleTheme}
+              data-testid="mobile-theme-mode-toggle"
+              className="inline-flex items-center gap-2 w-full text-left py-1 text-white/90 hover:text-white"
+            >
+              {isLight ? <Moon className="h-3.5 w-3.5" /> : <Sun className="h-3.5 w-3.5 text-amber-400" />}
+              <span>{isLight ? 'Switch to Dark Mode' : 'Switch to Light Mode'}</span>
+            </button>
             <button
               type="button"
               onClick={() => {

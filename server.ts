@@ -12,6 +12,22 @@ import {
   GeminiModelRouter,
   RamtAiProviderService,
 } from './server/aiRouter.ts';
+import {
+  parseGitHubReleasePayload,
+  verifyGitHubSignature,
+  type SoftwareReleaseChannel,
+} from './server/softwareUpdateHelpers.ts';
+import {
+  findGitHubSources,
+  getSoftwareUpdateReadiness,
+  getVapidPublicKey,
+  pollGoogleDriveSources,
+  processNormalizedRelease,
+  reNotifyRelease,
+  retryUpdateJob,
+  sendPushToSubscribers,
+  startDrivePollingScheduler,
+} from './server/softwareUpdateEngine.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -386,7 +402,7 @@ async function startServer() {
   app.set('trust proxy', 1);
   const defaultJsonParser = express.json({ limit: '5mb' });
   app.use((req, res, next) => {
-    if (req.path === '/api/ai/organize-uploads') {
+    if (req.path === '/api/ai/organize-uploads' || req.path === '/api/webhooks/github') {
       next();
       return;
     }
@@ -395,6 +411,146 @@ async function startServer() {
 
   app.get('/api/health', (_req, res) => {
     res.json({ status: 'ok', service: 'Personal Innovation Hub' });
+  });
+
+  // ─── Software Update Center Endpoints ─────────────────────────────────
+  app.get('/api/software-updates/push/config', (_req, res) => {
+    const publicKey = getVapidPublicKey();
+    res.json({ enabled: Boolean(publicKey), publicKey });
+  });
+
+  app.get('/api/software-updates/status', async (req, res) => {
+    const authResult = await verifySuperAdminBearer(req.headers.authorization);
+    if (!authResult.ok) {
+      res.status(403).json({ error: authResult.error || 'Super Admin access required.' });
+      return;
+    }
+    res.json(getSoftwareUpdateReadiness());
+  });
+
+  app.post(
+    '/api/webhooks/github',
+    express.json({
+      limit: '2mb',
+      verify: (req, _res, buf) => {
+        (req as express.Request & { rawBody?: Buffer }).rawBody = buf;
+      },
+    }),
+    async (req, res) => {
+      const secret = process.env.GITHUB_WEBHOOK_SECRET?.trim();
+      if (!secret) {
+        res.status(503).json({ error: 'GitHub webhook secret is not configured on the server.' });
+        return;
+      }
+
+      const rawBody = (req as express.Request & { rawBody?: Buffer }).rawBody;
+      const signature = req.header('x-hub-signature-256');
+      if (!rawBody || !verifyGitHubSignature(rawBody, signature, secret)) {
+        res.status(401).json({ error: 'Invalid webhook signature.' });
+        return;
+      }
+
+      const eventName = req.header('x-github-event');
+      const parsed = parseGitHubReleasePayload(eventName, req.body);
+      if (parsed.action === 'ignore' || !parsed.candidate) {
+        res.status(202).json({ status: 'ignored', reason: parsed.reason || 'Event ignored.' });
+        return;
+      }
+
+      const owner = parsed.candidate.repoOwner || '';
+      const repo = parsed.candidate.repoName || '';
+      const matched = await findGitHubSources(owner, repo);
+      if (!matched.ok) {
+        res.status(503).json({ error: matched.error });
+        return;
+      }
+      if (matched.sources.length === 0) {
+        res.status(202).json({ status: 'ignored', reason: `No enabled source matched ${owner}/${repo}.` });
+        return;
+      }
+
+      const results = [];
+      for (const source of matched.sources) {
+        const allowedChannels = Array.isArray(source.allowedChannels) && source.allowedChannels.length > 0
+          ? (source.allowedChannels as SoftwareReleaseChannel[])
+          : (['stable'] as SoftwareReleaseChannel[]);
+        const outcome = await processNormalizedRelease({
+          sourceId: source.id,
+          softwareId: String(source.softwareId || ''),
+          provider: 'github',
+          trigger: 'webhook',
+          allowedChannels,
+          candidate: parsed.candidate,
+        });
+        results.push(outcome);
+      }
+
+      const anyFailed = results.some((r) => r.status === 'failed');
+      res.status(anyFailed ? 500 : 200).json({ ok: !anyFailed, results });
+    },
+  );
+
+  app.post('/api/software-updates/drive/check', async (req, res) => {
+    const authResult = await verifySuperAdminBearer(req.headers.authorization);
+    if (!authResult.ok) {
+      res.status(403).json({ error: authResult.error || 'Super Admin access required.' });
+      return;
+    }
+    const result = await pollGoogleDriveSources('manual');
+    res.status(result.ok ? 200 : 503).json(result);
+  });
+
+  app.post('/api/software-updates/jobs/:jobId/retry', async (req, res) => {
+    const authResult = await verifySuperAdminBearer(req.headers.authorization);
+    if (!authResult.ok) {
+      res.status(403).json({ error: authResult.error || 'Super Admin access required.' });
+      return;
+    }
+    const jobId = req.params.jobId;
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(jobId)) {
+      res.status(400).json({ error: 'Invalid job ID.' });
+      return;
+    }
+    const result = await retryUpdateJob(jobId);
+    res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  app.post('/api/software-updates/releases/:releaseId/notify', async (req, res) => {
+    const authResult = await verifySuperAdminBearer(req.headers.authorization);
+    if (!authResult.ok) {
+      res.status(403).json({ error: authResult.error || 'Super Admin access required.' });
+      return;
+    }
+    const releaseId = req.params.releaseId;
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(releaseId)) {
+      res.status(400).json({ error: 'Invalid release ID.' });
+      return;
+    }
+    const result = await reNotifyRelease(releaseId);
+    res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  app.post('/api/software-updates/push/test', async (req, res) => {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      res.status(401).json({ error: 'Missing Authorization Bearer token.' });
+      return;
+    }
+    const verified = await verifyFirebaseIdToken(authHeader.slice('Bearer '.length));
+    if (!verified.ok || !verified.isSuperAdmin) {
+      res.status(403).json({ error: 'Super Admin access required.' });
+      return;
+    }
+    const result = await sendPushToSubscribers({
+      softwareId: '*',
+      releaseChannel: 'stable',
+      title: 'RAMTi Software Update Test',
+      body: 'Browser push notifications are configured and active.',
+      targetUrl: '/software-updates',
+      releaseId: `test-${Date.now()}`,
+      onlyUid: verified.uid,
+    });
+    res.json({ ok: true, ...result });
   });
 
   app.post('/api/backup/validate', (req, res) => {
@@ -1347,9 +1503,9 @@ async function startServer() {
     'Gabay ka ng mga miyembro, sumasagot sa teknikal at pangkalahatang tanong, at nagpapanatili ng maayos na daloy ng suporta base sa kanilang subscription tier.',
     '',
     'LEADERSHIP / PANEL:',
-    '- Ruben Llego — Owner, Architect & Developer; Namumuno sa RAMT platform, AutoElectro Lab Pro, at ECU remapping.',
-    '- Dan Ong (Mine Ong) — Investor & Co-owner · Strategic Partner; Strategic Investor & Product Operations Sponsor; Executive Leadership & Ecosystem Governance.',
-    '- Sean Schultz (BMW Nerd) — Pioneer Technician & Director; BMW and Italian Supercars Specialist; Automotive Electrical Specialist (Florida, USA).',
+    '- Ruben Llego — Owner / Software Head Engineer; RAMT-INNOVATIONS Founder & Autoelectrical Technician.',
+    '- Elnombre Dan-Ong — Co-Owner / Financial Manager; Foundation Partner in RAMT-INNOVATIONS; Autoelectrical Technician & Expert in ECU Remapping and Repair.',
+    '- Sean Schultz (BMWnerd) — Co-Owner / Fuse Lab Engineer; Florida Autoelectrical Mechanic & Expert with Italian Cars and BMW systems.',
     '',
     'SUBSCRIPTION & PRICING RULE:',
     '- Subscription / pricing is currently UNDECIDED — PENDING MANAGEMENT APPROVAL.',
@@ -1364,9 +1520,9 @@ async function startServer() {
     '- Pro Software Member: access sa Pro channels, prototype updates, at pangkalahatang gabay.',
     '- Workshop Patron: full access kabilang Q&A, direct troubleshooting, at priority updates.',
     '- Kapag kailangan ng human/hands-on na ECU, wiring harness, or vehicle troubleshooting, i-refer sa tamang panel leader:',
-    '  * Ruben Llego (RAMT platform, AutoElectro Lab Pro, ECU remapping)',
-    '  * Sean Schultz / BMW Nerd (BMW, Italian supercars, automotive electrical diagnostics)',
-    '  * Dan Ong / Mine Ong (Product operations, investor relations & strategic inquiries)',
+    '  * Ruben Llego (Owner / Software Head Engineer, RAMT-INNOVATIONS Founder, Autoelectrical Technician)',
+    '  * Elnombre Dan-Ong (Co-Owner / Financial Manager, Foundation Partner, Autoelectrical Technician & Expert in ECU Remapping and Repair)',
+    '  * Sean Schultz / BMWnerd (Co-Owner / Fuse Lab Engineer, Florida Autoelectrical Mechanic & Expert with Italian Cars)',
     '',
     'TONE & STYLE:',
     '- Respond clearly in the user’s language (natural Taglish or English). Keep responses well-structured, concise, respectful, and accurate.',
@@ -1798,6 +1954,7 @@ async function startServer() {
   const port = Number(process.env.PORT || 3000);
   const httpServer = app.listen(port, '0.0.0.0', () => {
     console.log(`Personal Innovation Hub server listening on port ${port}`);
+    startDrivePollingScheduler();
   });
 
   const chatWss = new WebSocketServer({ noServer: true });

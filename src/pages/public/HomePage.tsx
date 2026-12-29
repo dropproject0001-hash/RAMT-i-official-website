@@ -15,6 +15,12 @@ import {
   EditorialLightbox,
   type EditorialLightboxAlbum,
 } from '../../components/editorial/EditorialLightbox';
+import { TeamCredentialsSection } from '../../components/TeamCredentialsSection';
+import { Live3DSoftwareModules } from '../../components/Live3DSoftwareModules';
+import { FuseLabHighlightSection } from '../../components/FuseLabHighlightSection';
+import { VisualEffectsLayer } from '../../components/editorial/VisualEffectsLayer';
+import { HeroFeatureTicker } from '../../components/editorial/HeroFeatureTicker';
+import type { SoftwareModuleId } from '../../lib/software3dModules';
 
 import heroStudioCoupe from '../../assets/images/hero_studio_coupe_1798576927310.jpg';
 import spreadEcuPcb from '../../assets/images/spread_ecu_pcb_1798576928290.jpg';
@@ -23,6 +29,7 @@ import spreadInstrumentCluster from '../../assets/images/spread_instrument_clust
 import archiveBenchHarness from '../../assets/images/archive_bench_harness_1798576927907.jpg';
 
 const OFFICIAL_SITE_URL = 'https://ramti-official-website.vercel.app/';
+const HERO_COVER_BANNER_SRC = '/assets/aistudio/file_000000002e149211af4b984f4ad140e6_236da618.png';
 
 const CURATED_ARCHIVE: EditorialLightboxAlbum[] = [
   {
@@ -84,6 +91,7 @@ export const HomePage: React.FC = () => {
   const [albums, setAlbums] = useState<AlbumRecord[]>([]);
   const [activePlatformModal, setActivePlatformModal] = useState<PlatformModalType>(null);
   const [externalBenchMode, setExternalBenchMode] = useState<DriveMode | null>(null);
+  const [active3dModule, setActive3dModule] = useState<SoftwareModuleId>('ael-pro');
   const [lightboxAlbum, setLightboxAlbum] = useState<EditorialLightboxAlbum | null>(null);
 
   useEffect(() => {
@@ -104,6 +112,21 @@ export const HomePage: React.FC = () => {
     const el = document.getElementById(id);
     if (el) {
       e.preventDefault();
+      el.scrollIntoView({ behavior: 'smooth' });
+    }
+  };
+
+  const jumpToSectionId = (id: string) => {
+    const el = document.getElementById(id);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth' });
+    }
+  };
+
+  const inspectModuleIn3D = (moduleId: SoftwareModuleId) => {
+    setActive3dModule(moduleId);
+    const el = document.getElementById('modules-3d');
+    if (el) {
       el.scrollIntoView({ behavior: 'smooth' });
     }
   };
@@ -164,34 +187,48 @@ export const HomePage: React.FC = () => {
         }));
 
   return (
-    <div style={{ backgroundColor: 'var(--bg)', color: 'var(--ink)' }}>
-      {/* 1. FULL-BLEED EDITORIAL HERO */}
-      <section className="relative min-h-[100svh] w-full flex flex-col justify-end overflow-hidden bg-[#0e0e0f]">
-        <img
-          src={heroStudioCoupe}
-          alt="Dark studio performance coupe"
-          referrerPolicy="no-referrer"
-          className="absolute inset-0 w-full h-full object-cover object-center"
-        />
-        <div
-          className="absolute inset-0"
-          style={{
-            background:
-              'linear-gradient(180deg, rgba(10,10,12,0.56) 0%, rgba(10,10,12,0.16) 44%, rgba(10,10,12,0.86) 100%)',
-          }}
-        />
+    <div style={{ backgroundColor: 'var(--bg)', color: 'var(--ink)' }} className="relative">
+      <VisualEffectsLayer />
+      {/* 1. UNCROPPED STUDIO COVER BANNER + FLASHING & RUNNING SOFTWARE TICKER + HERO */}
+      <section className="relative w-full pt-16 bg-[#07080b] text-[#f5f4f0] overflow-hidden">
+        {/* Top Visual Effects (subtle grid & scan beam) + Uncropped 16:9 Cover Showcase */}
+        <div className="relative w-full bg-[#050608] border-b border-white/10 overflow-hidden">
+          <div
+            className="pointer-events-none absolute inset-0 ramti-circuit-grid opacity-30"
+            aria-hidden="true"
+          />
+          <div
+            className="pointer-events-none absolute inset-x-0 top-0 ramti-scan-beam"
+            aria-hidden="true"
+          />
+          <div className="relative max-w-[1440px] mx-auto px-0 sm:px-6 lg:px-10">
+            <div className="relative w-full aspect-video max-h-[68vh] mx-auto overflow-hidden flex items-center justify-center bg-[#050608]">
+              <img
+                src={HERO_COVER_BANNER_SRC}
+                alt="Auto Electric Lab Pro — Modern tech diagnostic tools made in the Philippines in collaboration with Florida USA tech"
+                referrerPolicy="no-referrer"
+                data-testid="hero-cover-banner"
+                className="w-full h-full object-contain"
+              />
+            </div>
+          </div>
+        </div>
 
-        <div className="relative z-10 max-w-[1440px] mx-auto w-full px-5 sm:px-10 pb-28 sm:pb-28 pt-32 flex flex-col lg:flex-row lg:items-end justify-between gap-10 text-[#f5f4f0]">
+        {/* Running & Flashing Software Feature Context Ticker */}
+        <HeroFeatureTicker onJumpToSection={jumpToSectionId} />
+
+        {/* Clean Editorial Proposition & Primary Navigation Row Below Cover Artwork */}
+        <div className="relative z-10 max-w-[1440px] mx-auto w-full px-5 sm:px-10 py-10 sm:py-12 flex flex-col lg:flex-row lg:items-end justify-between gap-8">
           <div className="max-w-3xl">
-            <p className="text-[13px] tracking-wide opacity-80 mb-5">
-              RAMTi Innovation Hub — Automotive Engineering
+            <p className="text-[12px] sm:text-[13px] tracking-wide text-white/70 mb-3">
+              RAMTi Innovation Hub — Automotive Engineering · Philippines &amp; Florida, USA
             </p>
-            <h1 className="font-display text-5xl sm:text-7xl lg:text-[84px] font-medium tracking-[-0.04em] leading-[0.96]">
+            <h1 className="font-display text-3xl sm:text-5xl lg:text-[56px] font-medium tracking-[-0.03em] leading-[1.02]">
               Precision diagnostics
               <br />
               from first principles.
             </h1>
-            <div className="flex flex-wrap items-center gap-x-8 gap-y-4 mt-9 text-[14px]">
+            <div className="flex flex-wrap items-center gap-x-8 gap-y-4 mt-7 text-[14px]">
               <a
                 href="#systems"
                 onClick={(e) => scrollToSection(e, 'systems')}
@@ -201,11 +238,18 @@ export const HomePage: React.FC = () => {
                 <span aria-hidden="true">→</span>
               </a>
               <a
-                href="#telemetry"
-                onClick={(e) => scrollToSection(e, 'telemetry')}
+                href="#fuse-lab"
+                onClick={(e) => scrollToSection(e, 'fuse-lab')}
                 className="opacity-85 hover:opacity-100 transition-opacity"
               >
-                Live telemetry bench
+                Fuse Lab Live ECU
+              </a>
+              <a
+                href="#modules-3d"
+                onClick={(e) => scrollToSection(e, 'modules-3d')}
+                className="opacity-85 hover:opacity-100 transition-opacity"
+              >
+                Live 3D modules
               </a>
               <button
                 type="button"
@@ -226,7 +270,7 @@ export const HomePage: React.FC = () => {
           </div>
 
           {/* Quiet Editorial Chapter Index */}
-          <div className="hidden lg:flex items-center gap-8 text-[12px] tracking-wide opacity-75 pb-1 shrink-0">
+          <div className="hidden lg:flex items-center gap-7 text-[12px] tracking-wide opacity-75 pb-1 shrink-0">
             <a
               href="#systems"
               onClick={(e) => scrollToSection(e, 'systems')}
@@ -242,11 +286,18 @@ export const HomePage: React.FC = () => {
               02 Calibration
             </a>
             <a
-              href="#telemetry"
-              onClick={(e) => scrollToSection(e, 'telemetry')}
+              href="#modules-3d"
+              onClick={(e) => scrollToSection(e, 'modules-3d')}
               className="hover:opacity-100 transition-opacity whitespace-nowrap"
             >
-              03 Telemetry
+              03 Live 3D
+            </a>
+            <a
+              href="#fuse-lab"
+              onClick={(e) => scrollToSection(e, 'fuse-lab')}
+              className="hover:opacity-100 transition-opacity whitespace-nowrap"
+            >
+              04 Fuse Lab
             </a>
           </div>
         </div>
@@ -355,6 +406,14 @@ export const HomePage: React.FC = () => {
                 </button>
                 <button
                   type="button"
+                  onClick={() => inspectModuleIn3D('ael-pro')}
+                  className="text-[13px] font-medium hover:opacity-65 transition-opacity"
+                  style={{ color: 'var(--accent)' }}
+                >
+                  Inspect 3D rig →
+                </button>
+                <button
+                  type="button"
                   onClick={openSubscription}
                   className="text-[13px] hover:opacity-65 transition-opacity"
                   style={{ color: 'var(--ink-muted)' }}
@@ -391,7 +450,7 @@ export const HomePage: React.FC = () => {
                   <span className="font-mono" style={{ color: 'var(--ink)' }}>CRC32 + Rail Voltage</span>
                 </div>
               </div>
-              <div className="pt-2">
+              <div className="pt-2 flex flex-wrap items-center gap-6">
                 <button
                   type="button"
                   onClick={() => setActivePlatformModal('remap')}
@@ -400,6 +459,14 @@ export const HomePage: React.FC = () => {
                 >
                   <span>Inspect calibration matrix</span>
                   <span aria-hidden="true">→</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => inspectModuleIn3D('ra-remap')}
+                  className="text-[13px] font-medium hover:opacity-65 transition-opacity"
+                  style={{ color: 'var(--accent)' }}
+                >
+                  View 3D surface →
                 </button>
               </div>
             </div>
@@ -449,7 +516,7 @@ export const HomePage: React.FC = () => {
                   <span className="font-mono" style={{ color: 'var(--ink)' }}>Live Crosshair Scrub</span>
                 </div>
               </div>
-              <div className="pt-2">
+              <div className="pt-2 flex flex-wrap items-center gap-6">
                 <a
                   href="#telemetry"
                   onClick={(e) => {
@@ -461,11 +528,30 @@ export const HomePage: React.FC = () => {
                   <span>Enter live cockpit below</span>
                   <span aria-hidden="true">→</span>
                 </a>
+                <button
+                  type="button"
+                  onClick={() => inspectModuleIn3D('autosync')}
+                  className="text-[13px] font-medium hover:opacity-65 transition-opacity"
+                  style={{ color: 'var(--accent)' }}
+                >
+                  Inspect 3D CAN bus →
+                </button>
               </div>
             </div>
           </div>
         </div>
       </section>
+
+      {/* 3B. INTERACTIVE LIVE 3D SOFTWARE MODULES */}
+      <Live3DSoftwareModules
+        activeModule={active3dModule}
+        onSelectModule={setActive3dModule}
+      />
+
+      {/* 3C. HIGHLIGHT SPOTLIGHT: FUSE LAB LIVE ECU READING & EDITING */}
+      <FuseLabHighlightSection
+        onInspectFuseLab3D={() => inspectModuleIn3D('fuse-lab')}
+      />
 
       {/* 4. FULL-BLEED DARK-ROOM BAND: LIVE AUTOSYNC BENCH ANALYZER */}
       <AutoSyncBenchAnalyzer externalMode={externalBenchMode} />
@@ -531,6 +617,9 @@ export const HomePage: React.FC = () => {
           </div>
         </div>
       </section>
+
+      {/* 6. TEAM & LEADERSHIP CREDENTIALS */}
+      <TeamCredentialsSection variant="editorial" />
 
       {/* Modals */}
       <PlatformSimulatorModal

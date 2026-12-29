@@ -15,7 +15,10 @@ import {
 import { adminDeleteMediaAsset } from '../../lib/repository';
 import { removeFromStorage } from '../../lib/mediaUtils';
 import { computeFileSha256 } from '../../lib/projectFiles';
-import { uploadMediaAssetSafely } from '../../lib/albumPhotoUpload';
+import {
+  isStorageOrDriveSetupError,
+  uploadMediaAssetSafely,
+} from '../../lib/albumPhotoUpload';
 import {
   findDuplicateMediaBySha256,
   runConcurrentQueue,
@@ -25,6 +28,7 @@ import {
 import { formatUserFacingError } from '../../lib/firestoreErrors';
 import type { MediaAssetKind, MediaAssetRecord, PhotoRecord, ProjectRecord } from '../../lib/types';
 import { useToast } from '../../contexts/ToastContext';
+import { useOptionalGoogleDrive } from '../../contexts/GoogleDriveContext';
 import { SafeImage } from '../../components/SafeImage';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
 import { GoogleDriveBrowser } from '../../components/GoogleDriveBrowser';
@@ -56,17 +60,20 @@ export const AdminMediaLibrary: React.FC<AdminMediaLibraryProps> = ({
   onRefresh,
 }) => {
   const toast = useToast();
+  const drive = useOptionalGoogleDrive();
   const [activeTab, setActiveTab] = useState<'local' | 'drive'>('local');
   const [search, setSearch] = useState('');
   const [kindFilter, setKindFilter] = useState<string>('all');
   const [uploadKind, setUploadKind] = useState<MediaAssetKind>('Branding');
   const [uploading, setUploading] = useState(false);
   const [uploadPaused, setUploadPaused] = useState(false);
+  const [drivePromptNeeded, setDrivePromptNeeded] = useState(false);
   const [uploadQueue, setUploadQueue] = useState<LibraryUploadItem[]>([]);
   const [deleteTarget, setDeleteTarget] = useState<MediaAssetRecord | null>(null);
   const [busy, setBusy] = useState(false);
   const pausedRef = useRef(false);
   const canceledRef = useRef(false);
+  const driveTrippedRef = useRef(false);
 
   const items = useMemo(() => {
     const out: Array<{
@@ -110,6 +117,8 @@ export const AdminMediaLibrary: React.FC<AdminMediaLibraryProps> = ({
     if (items.length === 0) return;
     pausedRef.current = false;
     canceledRef.current = false;
+    driveTrippedRef.current = false;
+    setDrivePromptNeeded(false);
     setUploadPaused(false);
     setUploading(true);
 
@@ -125,6 +134,9 @@ export const AdminMediaLibrary: React.FC<AdminMediaLibraryProps> = ({
       isPaused: () => pausedRef.current,
       isCanceled: () => canceledRef.current,
       worker: async (item) => {
+        if (driveTrippedRef.current) {
+          throw new Error('Paused: Connect Google Drive (Free · 15 GB) to continue.');
+        }
         setUploadQueue((prev) =>
           prev.map((q) => (q.id === item.id ? { ...q, status: 'uploading', progress: 2, error: undefined } : q)),
         );
@@ -147,6 +159,23 @@ export const AdminMediaLibrary: React.FC<AdminMediaLibraryProps> = ({
             ),
           );
         } catch (err) {
+          if (isStorageOrDriveSetupError(err)) {
+            driveTrippedRef.current = true;
+            canceledRef.current = true;
+            setDrivePromptNeeded(true);
+            setUploadQueue((prev) =>
+              prev.map((q) =>
+                q.id === item.id
+                  ? {
+                      ...q,
+                      status: 'error',
+                      error: 'Connect your free Google Drive (15 GB, no Firebase billing required) to upload.',
+                    }
+                  : q,
+              ),
+            );
+            throw err;
+          }
           const message = formatUserFacingError(err);
           setUploadQueue((prev) =>
             prev.map((q) => (q.id === item.id ? { ...q, status: 'error', error: message } : q)),
@@ -168,12 +197,14 @@ export const AdminMediaLibrary: React.FC<AdminMediaLibraryProps> = ({
 
     if (outcome.completed > 0) {
       const parts = [
-        `Uploaded ${outcome.completed} of ${outcome.total} asset${outcome.total === 1 ? '' : 's'}`,
+        `Uploaded ${outcome.completed} of ${outcome.total} asset${outcome.total === 1 ? '' : 's'} via Google Drive (Free)`,
         outcome.failed > 0 ? `${outcome.failed} failed` : '',
         outcome.canceled > 0 ? `${outcome.canceled} canceled` : '',
       ].filter(Boolean);
       toast.success(`${parts.join(' · ')}.`);
       await onRefresh();
+    } else if (driveTrippedRef.current) {
+      toast.error('Connect Google Drive (Free · 15 GB) to upload assets with no billing required.');
     } else if (outcome.canceled > 0 && outcome.failed === 0) {
       toast.info('Upload queue canceled.');
     } else {
@@ -184,6 +215,21 @@ export const AdminMediaLibrary: React.FC<AdminMediaLibraryProps> = ({
     canceledRef.current = false;
     setUploadPaused(false);
     setUploading(false);
+  };
+
+  const handleConnectDriveAndRetryQueue = async () => {
+    if (!drive || uploading) return;
+    const token = drive.connected && drive.accessToken
+      ? drive.accessToken
+      : await drive.connectDrive();
+    if (!token) {
+      toast.error('Google Drive connection cancelled or denied.');
+      return;
+    }
+    const pending = uploadQueue.filter((q) => q.status === 'error' || q.status === 'canceled' || q.status === 'pending');
+    if (pending.length > 0) {
+      await executeQueueUpload(pending);
+    }
   };
 
   const handleUploadFiles = async (fileList: FileList | null) => {
@@ -321,6 +367,16 @@ export const AdminMediaLibrary: React.FC<AdminMediaLibraryProps> = ({
 
           {activeTab === 'local' && (
             <>
+              {drive && !drive.connected && (
+                <button
+                  type="button"
+                  onClick={() => void drive.connectDrive()}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-emerald-500/45 bg-emerald-500/12 px-3 py-2 text-xs font-medium text-emerald-300 hover:bg-emerald-500/20 whitespace-nowrap"
+                >
+                  <FolderSync className="h-3.5 w-3.5" />
+                  Connect Drive (Free)
+                </button>
+              )}
               <select
                 value={uploadKind}
                 onChange={(e) => setUploadKind(e.target.value as MediaAssetKind)}
@@ -398,7 +454,10 @@ export const AdminMediaLibrary: React.FC<AdminMediaLibraryProps> = ({
               {!uploading && (
                 <button
                   type="button"
-                  onClick={() => setUploadQueue([])}
+                  onClick={() => {
+                    setUploadQueue([]);
+                    setDrivePromptNeeded(false);
+                  }}
                   className="text-[#93A0B4] hover:text-white"
                 >
                   Dismiss
@@ -406,6 +465,31 @@ export const AdminMediaLibrary: React.FC<AdminMediaLibraryProps> = ({
               )}
             </div>
           </div>
+          {drivePromptNeeded && !uploading && (
+            <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-3.5 text-xs space-y-2.5">
+              <div className="flex items-start gap-2 text-emerald-200">
+                <FolderSync className="h-4 w-4 shrink-0 mt-0.5 text-emerald-300" />
+                <div className="space-y-1">
+                  <p className="font-semibold">Use Free Google Drive Storage (15 GB · No Billing Required)</p>
+                  <p className="text-emerald-100/80 leading-relaxed">
+                    Uploads are routed to your Google Drive for free instead of paid Firebase Storage. Connect your Drive account below to upload the queued assets.
+                  </p>
+                </div>
+              </div>
+              {drive && (
+                <div className="pl-6">
+                  <button
+                    type="button"
+                    onClick={() => void handleConnectDriveAndRetryQueue()}
+                    className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 hover:bg-emerald-500 px-3 py-1.5 text-[11px] font-medium text-white cursor-pointer"
+                  >
+                    <FolderSync className="h-3.5 w-3.5" />
+                    {drive.connected ? 'Upload All via Google Drive (Free)' : 'Connect Google Drive & Upload All'}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
           <div className="space-y-2 max-h-48 overflow-y-auto">
             {uploadQueue.map((item) => (
               <div key={item.id} className="text-xs space-y-1">

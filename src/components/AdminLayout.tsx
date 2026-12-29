@@ -38,6 +38,7 @@ export type AdminSection =
   | 'project-approvals'
   | 'ai-router'
   | 'ai-updates'
+  | 'software-updates'
   | 'workspace'
   | 'projects'
   | 'innovations'
@@ -65,6 +66,7 @@ export const ADMIN_NAV_ITEMS: Array<{
   { id: 'project-approvals', label: 'Vault & Approvals', icon: FileArchive, group: 'Headquarters' },
   { id: 'ai-router', label: 'AI Router & Queue', icon: Cpu, group: 'Headquarters' },
   { id: 'ai-updates', label: 'AI Update Center', icon: ShieldCheck, group: 'Headquarters' },
+  { id: 'software-updates', label: 'Software Updates', icon: RefreshCw, group: 'Headquarters' },
   { id: 'workspace', label: 'Workspace Studio', icon: Presentation, group: 'Headquarters' },
   { id: 'projects', label: 'Projects', icon: FolderKanban, group: 'Portfolio' },
   { id: 'innovations', label: 'Innovations', icon: Sparkles, group: 'Portfolio' },

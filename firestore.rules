@@ -653,6 +653,114 @@ service cloud.firestore {
         && d.updatedAt is timestamp;
     }
 
+    // ─── Software Update Center Validators ───────────────────────────
+    function isValidSoftwareProduct(d) {
+      return d.keys().hasAll(['name', 'slug', 'shortDescription', 'platform', 'publicVisible', 'status', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['name', 'slug', 'shortDescription', 'currentStableVersion', 'currentBetaVersion', 'latestReleaseId', 'platform', 'repositoryUrl', 'publicVisible', 'status', 'createdAt', 'updatedAt'])
+        && d.name is string && d.name.size() >= 1 && d.name.size() <= 120
+        && isSlug(d.slug)
+        && d.shortDescription is string && d.shortDescription.size() >= 1 && d.shortDescription.size() <= 400
+        && isOptString(d, 'currentStableVersion', 64)
+        && isOptString(d, 'currentBetaVersion', 64)
+        && isOptString(d, 'latestReleaseId', 128)
+        && d.platform is string && d.platform.size() >= 1 && d.platform.size() <= 80
+        && isOptString(d, 'repositoryUrl', 500)
+        && d.publicVisible is bool
+        && d.status in ['active', 'maintenance', 'archived']
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidSoftwareSource(d) {
+      return d.keys().hasAll(['softwareId', 'provider', 'enabled', 'pollIntervalMinutes', 'allowedChannels', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['softwareId', 'provider', 'enabled', 'repoOwner', 'repoName', 'driveFolderId', 'manifestFileName', 'pollIntervalMinutes', 'allowedChannels', 'lastCheckedAt', 'lastSeenRevision', 'lastError', 'createdAt', 'updatedAt'])
+        && isValidId(d.softwareId)
+        && d.provider in ['github', 'google_drive']
+        && d.enabled is bool
+        && isOptString(d, 'repoOwner', 100)
+        && isOptString(d, 'repoName', 120)
+        && isOptString(d, 'driveFolderId', 160)
+        && isOptString(d, 'manifestFileName', 120)
+        && d.pollIntervalMinutes is int && d.pollIntervalMinutes >= 1 && d.pollIntervalMinutes <= 1440
+        && d.allowedChannels is list && d.allowedChannels.size() >= 1 && d.allowedChannels.size() <= 5
+        && (d.allowedChannels[0] is string)
+        && isOptString(d, 'lastCheckedAt', 60)
+        && isOptString(d, 'lastSeenRevision', 180)
+        && isOptString(d, 'lastError', 500)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidSoftwareRelease(d) {
+      return d.keys().hasAll(['softwareId', 'softwareName', 'version', 'sourceProvider', 'sourceRef', 'releaseChannel', 'status', 'releaseNotes', 'publishedAt', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['softwareId', 'softwareName', 'version', 'previousVersion', 'sourceProvider', 'sourceRef', 'releaseChannel', 'status', 'releaseNotes', 'releaseUrl', 'downloadUrl', 'checksumSha256', 'publishedAt', 'createdAt', 'updatedAt'])
+        && isValidId(d.softwareId)
+        && d.softwareName is string && d.softwareName.size() >= 1 && d.softwareName.size() <= 120
+        && d.version is string && d.version.size() >= 1 && d.version.size() <= 64
+        && isOptString(d, 'previousVersion', 64)
+        && d.sourceProvider in ['github', 'google_drive']
+        && d.sourceRef is string && d.sourceRef.size() >= 1 && d.sourceRef.size() <= 240
+        && d.releaseChannel in ['stable', 'beta', 'rc']
+        && d.status in ['published', 'rejected', 'archived']
+        && d.releaseNotes is string && d.releaseNotes.size() <= 8000
+        && isOptString(d, 'releaseUrl', 600)
+        && isOptString(d, 'downloadUrl', 600)
+        && isOptString(d, 'checksumSha256', 128)
+        && d.publishedAt is string && d.publishedAt.size() >= 1 && d.publishedAt.size() <= 60
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidSoftwareUpdateJob(d) {
+      return d.keys().hasAll(['sourceId', 'softwareId', 'provider', 'trigger', 'status', 'attempts', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['sourceId', 'softwareId', 'provider', 'trigger', 'status', 'versionCandidate', 'releaseId', 'attempts', 'errorMessage', 'pushSentCount', 'pushFailedCount', 'createdAt', 'updatedAt'])
+        && d.sourceId is string && d.sourceId.size() >= 1 && d.sourceId.size() <= 128
+        && d.softwareId is string && d.softwareId.size() >= 1 && d.softwareId.size() <= 128
+        && d.provider in ['github', 'google_drive']
+        && d.trigger in ['webhook', 'poll', 'manual', 'retry']
+        && d.status in ['pending', 'processing', 'succeeded', 'failed', 'skipped']
+        && isOptString(d, 'versionCandidate', 64)
+        && isOptString(d, 'releaseId', 128)
+        && d.attempts is int && d.attempts >= 0 && d.attempts <= 50
+        && isOptString(d, 'errorMessage', 500)
+        && (!('pushSentCount' in d) || (d.pushSentCount is int && d.pushSentCount >= 0))
+        && (!('pushFailedCount' in d) || (d.pushFailedCount is int && d.pushFailedCount >= 0))
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidSoftwareNotification(d) {
+      return d.keys().hasAll(['softwareId', 'softwareName', 'releaseId', 'version', 'releaseChannel', 'title', 'summary', 'targetUrl', 'status', 'createdAt'])
+        && d.keys().hasOnly(['softwareId', 'softwareName', 'releaseId', 'version', 'releaseChannel', 'title', 'summary', 'targetUrl', 'status', 'createdAt'])
+        && isValidId(d.softwareId)
+        && d.softwareName is string && d.softwareName.size() >= 1 && d.softwareName.size() <= 120
+        && d.releaseId is string && d.releaseId.size() >= 1 && d.releaseId.size() <= 128
+        && d.version is string && d.version.size() >= 1 && d.version.size() <= 64
+        && d.releaseChannel in ['stable', 'beta', 'rc']
+        && d.title is string && d.title.size() >= 1 && d.title.size() <= 160
+        && d.summary is string && d.summary.size() >= 1 && d.summary.size() <= 400
+        && d.targetUrl is string && d.targetUrl.size() >= 1 && d.targetUrl.size() <= 300
+        && d.status == 'published'
+        && d.createdAt is timestamp;
+    }
+
+    function isValidSoftwareSubscription(d) {
+      return d.keys().hasAll(['uid', 'subscribedSoftwareIds', 'channels', 'inAppEnabled', 'pushEnabled', 'updatedAt'])
+        && d.keys().hasOnly(['uid', 'email', 'subscribedSoftwareIds', 'channels', 'inAppEnabled', 'pushEnabled', 'pushEndpoint', 'pushP256dh', 'pushAuth', 'updatedAt'])
+        && isValidId(d.uid)
+        && (!('email' in d) || d.email == '' || isValidEmail(d.email))
+        && d.subscribedSoftwareIds is list && d.subscribedSoftwareIds.size() <= 50
+        && (d.subscribedSoftwareIds.size() == 0 || d.subscribedSoftwareIds[0] is string)
+        && d.channels is list && d.channels.size() <= 5
+        && (d.channels.size() == 0 || d.channels[0] is string)
+        && d.inAppEnabled is bool
+        && d.pushEnabled is bool
+        && (!('pushEndpoint' in d) || d.pushEndpoint == '' || (d.pushEndpoint is string && d.pushEndpoint.size() <= 1000 && d.pushEndpoint.matches('^https://.*')))
+        && isOptString(d, 'pushP256dh', 240)
+        && isOptString(d, 'pushAuth', 120)
+        && d.updatedAt is timestamp;
+    }
+
     // ─── Collection Rules ────────────────────────────────────────────
     match /admins/{uid} {
       allow get: if isValidId(uid) && isVerified() && (request.auth.uid == uid || isSuperAdmin());
@@ -1203,6 +1311,81 @@ service cloud.firestore {
         && incoming().updatedBy == request.auth.uid
         && incoming().updatedAt == request.time;
       allow delete: if false;
+    }
+
+    // ─── RAMTi Software Update Center ────────────────────────────────
+    match /software_products/{softwareId} {
+      allow get: if isValidId(softwareId) && (existing().publicVisible == true || isSuperAdmin());
+      allow list: if existing().publicVisible == true || isSuperAdmin();
+      allow create: if isValidId(softwareId) && isSuperAdmin() && isValidSoftwareProduct(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(softwareId) && isSuperAdmin() && isValidSoftwareProduct(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(softwareId) && isSuperAdmin();
+    }
+
+    match /software_sources/{sourceId} {
+      allow get: if isValidId(sourceId) && isSuperAdmin();
+      allow list: if isSuperAdmin();
+      allow create: if isValidId(sourceId) && isSuperAdmin() && isValidSoftwareSource(incoming())
+        && exists(/databases/$(database)/documents/software_products/$(incoming().softwareId))
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(sourceId) && isSuperAdmin() && isValidSoftwareSource(incoming())
+        && incoming().softwareId == existing().softwareId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(sourceId) && isSuperAdmin();
+    }
+
+    match /software_releases/{releaseId} {
+      allow get: if isValidId(releaseId) && (existing().status == 'published' || isSuperAdmin());
+      allow list: if existing().status == 'published' || isSuperAdmin();
+      allow create: if isValidId(releaseId) && isSuperAdmin() && isValidSoftwareRelease(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(releaseId) && isSuperAdmin() && isValidSoftwareRelease(incoming())
+        && incoming().softwareId == existing().softwareId
+        && incoming().version == existing().version
+        && incoming().releaseChannel == existing().releaseChannel
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(releaseId) && isSuperAdmin();
+    }
+
+    match /software_update_jobs/{jobId} {
+      allow get: if isValidId(jobId) && isSuperAdmin();
+      allow list: if isSuperAdmin();
+      allow create: if isValidId(jobId) && isSuperAdmin() && isValidSoftwareUpdateJob(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(jobId) && isSuperAdmin() && isValidSoftwareUpdateJob(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(jobId) && isSuperAdmin();
+    }
+
+    match /software_notifications/{notificationId} {
+      allow get: if isValidId(notificationId) && (existing().status == 'published' || isSuperAdmin());
+      allow list: if existing().status == 'published' || isSuperAdmin();
+      allow create: if isValidId(notificationId) && isSuperAdmin() && isValidSoftwareNotification(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(notificationId) && isSuperAdmin();
+    }
+
+    match /software_subscriptions/{uid} {
+      allow get: if isValidId(uid) && isVerified() && (request.auth.uid == uid || isSuperAdmin());
+      allow list: if isSuperAdmin();
+      allow create: if isValidId(uid) && isVerified() && request.auth.uid == uid && isValidSoftwareSubscription(incoming())
+        && incoming().uid == uid
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(uid) && isVerified() && request.auth.uid == uid && isValidSoftwareSubscription(incoming())
+        && incoming().uid == existing().uid
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(uid) && isVerified() && (request.auth.uid == uid || isSuperAdmin());
     }
   }
 }

@@ -1071,7 +1071,7 @@ export const ChatHubPage: React.FC = () => {
                     {verificationState.headline}
                   </h3>
                   <p className="text-sm text-[var(--ramti-muted)] leading-relaxed">
-                    {verificationState.detail} Meanwhile, you can use the <strong className="text-[var(--ramti-text)]">RAMT AI Assistant</strong> tab for technical Q&amp;A, tier comparison, or escalation to Ruben Llego, Dan Ong (Mine Ong), or Sean Schultz (BMW Nerd).
+                    {verificationState.detail} Meanwhile, you can use the <strong className="text-[var(--ramti-text)]">RAMT AI Assistant</strong> tab for technical Q&amp;A, tier comparison, or escalation to Ruben Llego, Elnombre Dan-Ong, or Sean Schultz (BMWnerd).
                   </p>
                 </div>
                 <div className="flex flex-wrap gap-3 shrink-0">
@@ -1134,13 +1134,13 @@ export const ChatHubPage: React.FC = () => {
                   </div>
                   <ul className="space-y-1.5 text-xs text-[var(--ramti-muted)]">
                     <li>
-                      <strong className="text-[var(--ramti-text)]">Ruben Llego</strong> — AutoElectro Lab Pro &amp; ECU Remapping
+                      <strong className="text-[var(--ramti-text)]">Ruben Llego</strong> — Owner / Software Head Engineer · RAMT-INNOVATIONS Founder · Autoelectrical Technician
                     </li>
                     <li>
-                      <strong className="text-[var(--ramti-text)]">Sean Schultz (BMW Nerd)</strong> — BMW, Italian Supercars &amp; Electrical
+                      <strong className="text-[var(--ramti-text)]">Elnombre Dan-Ong</strong> — Co-Owner / Financial Manager · Foundation Partner · ECU Remapping &amp; Repair
                     </li>
                     <li>
-                      <strong className="text-[var(--ramti-text)]">Dan Ong (Mine Ong)</strong> — Co-owner, Strategic Investor &amp; Product Operations
+                      <strong className="text-[var(--ramti-text)]">Sean Schultz (BMWnerd)</strong> — Co-Owner / Fuse Lab Engineer · Florida Autoelectrical Mechanic (Italian Cars)
                     </li>
                   </ul>
                 </div>

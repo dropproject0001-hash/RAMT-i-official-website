@@ -700,3 +700,77 @@ export function buildSyncFileName(prefix: string, date = new Date()): string {
   const cleanPrefix = prefix.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '') || 'sync';
   return `${cleanPrefix}-${stamp}.json`;
 }
+
+// ─── Free Google Drive Media & Document Hosting Helpers (15 GB free, zero Firebase billing) ───
+const hubTreeCache = new Map<string, Promise<DriveHubFolderTree>>();
+const albumFolderCache = new Map<string, Promise<string>>();
+
+export function buildDrivePublicImageUrl(fileId: string, widthPx = 1600): string {
+  const safeWidth = Math.max(200, Math.min(2400, Math.round(widthPx)));
+  return `https://drive.google.com/thumbnail?id=${encodeURIComponent(fileId)}&sz=w${safeWidth}`;
+}
+
+export function buildDrivePublicDownloadUrl(fileId: string): string {
+  return `https://drive.google.com/uc?export=download&id=${encodeURIComponent(fileId)}`;
+}
+
+export async function setDriveFileAnyoneRead(token: string, fileId: string): Promise<void> {
+  await driveFetch(
+    token,
+    `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}/permissions`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'reader', type: 'anyone' }),
+    },
+  );
+}
+
+export function ensureHubRootFolders(token: string): Promise<DriveHubFolderTree> {
+  const cacheKey = token.slice(-16);
+  const existing = hubTreeCache.get(cacheKey);
+  if (existing) return existing;
+
+  const task = ensureHubFolderTree(token).catch((err) => {
+    hubTreeCache.delete(cacheKey);
+    throw err;
+  });
+  hubTreeCache.set(cacheKey, task);
+  return task;
+}
+
+export async function ensureHubSubfolder(
+  token: string,
+  kind: 'mediaLibrary' | 'documents' | 'photoImports' | 'backups',
+): Promise<string> {
+  const tree = await ensureHubRootFolders(token);
+  if (kind === 'mediaLibrary') return tree.mediaLibraryId;
+  if (kind === 'documents') return tree.documentsId;
+  if (kind === 'backups') return tree.backupsId;
+  return tree.photoImportsId;
+}
+
+export function ensureAlbumPhotoFolder(
+  token: string,
+  albumId: string,
+): Promise<string> {
+  const safeKey = albumId.trim().replace(/[\\/]/g, '-').slice(0, 80) || 'album-media';
+  const cacheKey = `${token.slice(-12)}:${safeKey}`;
+  const existing = albumFolderCache.get(cacheKey);
+  if (existing) return existing;
+
+  const task = (async () => {
+    const tree = await ensureHubRootFolders(token);
+    const folder = await findFolderByName(token, safeKey, tree.photoImportsId);
+    if (folder) return folder.id;
+    const created = await createDriveFolder(token, safeKey, tree.photoImportsId);
+    return created.id;
+  })().catch((err) => {
+    albumFolderCache.delete(cacheKey);
+    throw err;
+  });
+
+  albumFolderCache.set(cacheKey, task);
+  return task;
+}
+

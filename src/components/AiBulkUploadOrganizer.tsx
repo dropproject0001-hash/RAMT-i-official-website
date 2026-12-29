@@ -19,7 +19,10 @@ import { auth } from '../lib/firebase';
 import { adminSaveAlbum } from '../lib/repository';
 import { ALLOWED_IMAGE_TYPES, MAX_IMAGE_BYTES } from '../lib/mediaUtils';
 import { computeFileSha256 } from '../lib/projectFiles';
-import { uploadAlbumPhotoSafely } from '../lib/albumPhotoUpload';
+import {
+  isStorageOrDriveSetupError,
+  uploadAlbumPhotoSafely,
+} from '../lib/albumPhotoUpload';
 import {
   findDuplicateMediaBySha256,
   normalizeAiConfidence,
@@ -31,6 +34,7 @@ import {
 import { formatUserFacingError } from '../lib/firestoreErrors';
 import type { AlbumRecord, PhotoRecord, ProjectRecord } from '../lib/types';
 import { useToast } from '../contexts/ToastContext';
+import { useOptionalGoogleDrive } from '../contexts/GoogleDriveContext';
 import { GoogleDrivePickerModal } from './GoogleDrivePickerModal';
 
 interface AiBulkUploadOrganizerProps {
@@ -111,6 +115,7 @@ export const AiBulkUploadOrganizer: React.FC<AiBulkUploadOrganizerProps> = ({
   onInitialFilesConsumed,
 }) => {
   const toast = useToast();
+  const drive = useOptionalGoogleDrive();
   const [rows, setRows] = useState<StagedUploadRow[]>([]);
   const [language, setLanguage] = useState<'en' | 'taglish'>('en');
   const [dragging, setDragging] = useState(false);
@@ -120,12 +125,14 @@ export const AiBulkUploadOrganizer: React.FC<AiBulkUploadOrganizerProps> = ({
   const [routingSummary, setRoutingSummary] = useState('');
   const [saving, setSaving] = useState(false);
   const [paused, setPaused] = useState(false);
+  const [drivePromptNeeded, setDrivePromptNeeded] = useState(false);
   const [saveSummary, setSaveSummary] = useState('');
   const [drivePickerOpen, setDrivePickerOpen] = useState(false);
   const rowsRef = useRef<StagedUploadRow[]>(rows);
   rowsRef.current = rows;
   const pausedRef = useRef(false);
   const canceledRef = useRef(false);
+  const driveTrippedRef = useRef(false);
 
   // Revoke any object URLs on unmount to avoid memory leaks
   useEffect(() => {
@@ -467,6 +474,8 @@ export const AiBulkUploadOrganizer: React.FC<AiBulkUploadOrganizerProps> = ({
     pausedRef.current = false;
     canceledRef.current = false;
     setPaused(false);
+    driveTrippedRef.current = false;
+    setDrivePromptNeeded(false);
     setSaving(true);
     setSaveSummary('');
 
@@ -539,6 +548,9 @@ export const AiBulkUploadOrganizer: React.FC<AiBulkUploadOrganizerProps> = ({
       isPaused: () => pausedRef.current,
       isCanceled: () => canceledRef.current,
       worker: async (row) => {
+        if (driveTrippedRef.current) {
+          throw new Error('Paused: Connect Google Drive (Free · 15 GB) to continue uploading.');
+        }
         updateRow(row.id, { status: 'uploading', progress: 2, error: undefined });
         try {
           const targetAlbum = await resolveAlbumForRow(row);
@@ -561,6 +573,16 @@ export const AiBulkUploadOrganizer: React.FC<AiBulkUploadOrganizerProps> = ({
             error: undefined,
           });
         } catch (err) {
+          if (isStorageOrDriveSetupError(err)) {
+            driveTrippedRef.current = true;
+            canceledRef.current = true;
+            setDrivePromptNeeded(true);
+            updateRow(row.id, {
+              status: 'error',
+              error: 'Connect your free Google Drive (15 GB, no Firebase billing required) to upload.',
+            });
+            throw err;
+          }
           updateRow(row.id, {
             status: 'error',
             error: formatUserFacingError(err),
@@ -583,7 +605,7 @@ export const AiBulkUploadOrganizer: React.FC<AiBulkUploadOrganizerProps> = ({
     if (outcome.completed > 0) {
       await onRefresh();
       const parts = [
-        `Saved ${outcome.completed} photo${outcome.completed === 1 ? '' : 's'}`,
+        `Saved ${outcome.completed} photo${outcome.completed === 1 ? '' : 's'} via Google Drive (Free)`,
         createdAlbumsCount > 0
           ? `created ${createdAlbumsCount} new album${createdAlbumsCount === 1 ? '' : 's'}`
           : '',
@@ -593,6 +615,8 @@ export const AiBulkUploadOrganizer: React.FC<AiBulkUploadOrganizerProps> = ({
       const summary = `${parts.join(' · ')}.`;
       setSaveSummary(summary);
       toast.success(summary);
+    } else if (driveTrippedRef.current) {
+      toast.error('Connect Google Drive (Free · 15 GB) to save your organized photos with no billing required.');
     } else if (outcome.canceled > 0 && outcome.failed === 0) {
       setSaveSummary(`Upload canceled (${outcome.canceled} remaining).`);
       toast.info('Upload queue canceled.');
@@ -604,6 +628,21 @@ export const AiBulkUploadOrganizer: React.FC<AiBulkUploadOrganizerProps> = ({
     canceledRef.current = false;
     setPaused(false);
     setSaving(false);
+  };
+
+  const handleConnectDriveAndRetry = async () => {
+    if (!drive || saving || analyzing) return;
+    const token = drive.connected && drive.accessToken
+      ? drive.accessToken
+      : await drive.connectDrive();
+    if (!token) {
+      toast.error('Google Drive connection cancelled or denied.');
+      return;
+    }
+    const pending = rows.filter((r) => r.include && r.status !== 'saved');
+    if (pending.length > 0) {
+      await executeUploadRows(pending);
+    }
   };
 
   const handleApproveAndUpload = async () => {
@@ -774,6 +813,32 @@ export const AiBulkUploadOrganizer: React.FC<AiBulkUploadOrganizerProps> = ({
               <span>
                 {duplicateCount} potential duplicate{duplicateCount === 1 ? '' : 's'} detected by SHA-256 fingerprint. Nothing is skipped automatically—uncheck any row you do not want to re-upload.
               </span>
+            </div>
+          )}
+
+          {drivePromptNeeded && !saving && (
+            <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-3.5 text-xs space-y-2.5">
+              <div className="flex items-start gap-2 text-emerald-200">
+                <FolderSync className="h-4 w-4 shrink-0 mt-0.5 text-emerald-300" />
+                <div className="space-y-1">
+                  <p className="font-semibold">Use Free Google Drive Storage (15 GB · No Billing Required)</p>
+                  <p className="text-emerald-100/80 leading-relaxed">
+                    Your AI-organized captions and album assignments are still safe. Connect your Google Drive below to save every selected photo for free without enabling paid Firebase Storage.
+                  </p>
+                </div>
+              </div>
+              {drive && (
+                <div className="pl-6">
+                  <button
+                    type="button"
+                    onClick={() => void handleConnectDriveAndRetry()}
+                    className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 hover:bg-emerald-500 px-3 py-1.5 text-[11px] font-medium text-white cursor-pointer"
+                  >
+                    <FolderSync className="h-3.5 w-3.5" />
+                    {drive.connected ? 'Upload All via Google Drive (Free)' : 'Connect Google Drive & Upload All'}
+                  </button>
+                </div>
+              )}
             </div>
           )}
 

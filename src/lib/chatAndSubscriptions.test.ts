@@ -123,8 +123,8 @@ test('Leadership roster, pending approval pricing, and verification status displ
   const names = PANEL_DIRECTORY_PROFILES.map((p) => p.name);
   assert.deepEqual(names, [
     'Ruben Llego',
-    'Dan Ong (Mine Ong)',
-    'Sean Schultz (BMW Nerd)',
+    'Elnombre Dan-Ong',
+    'Sean Schultz (BMWnerd)',
   ]);
 
   const freePlan = DEFAULT_SUBSCRIPTION_PLANS.find((p) => p.tierKey === 'free_updates')!;

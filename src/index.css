@@ -377,6 +377,38 @@ html.dark .ramti-circuit-grid {
   animation: ramti-banner-pulse 1.1s ease-in-out infinite;
 }
 
+@keyframes ramti-marquee-scroll {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+.ramti-marquee-track {
+  animation: ramti-marquee-scroll 34s linear infinite;
+  will-change: transform;
+}
+
+.ramti-marquee-track:hover,
+.ramti-marquee-track:focus-within {
+  animation-play-state: paused;
+}
+
+@keyframes ramti-flash-pulse {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.42;
+  }
+}
+
+.ramti-flash-text {
+  animation: ramti-flash-pulse 1.35s ease-in-out infinite;
+}
+
 /* Accessible focus ring & tap ergonomics */
 button,
 [role="button"],

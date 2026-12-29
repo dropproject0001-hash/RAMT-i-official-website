@@ -20,7 +20,13 @@ export const MAX_IMAGE_BYTES = 12 * 1024 * 1024; // 12 MB raw before optimizatio
 export const MAX_VIDEO_BYTES = 80 * 1024 * 1024; // 80 MB video limit
 export const MAX_DOC_BYTES = 25 * 1024 * 1024; // 25 MB document limit
 
+export type StorageBackendMode = 'google_drive' | 'firebase';
+
+export const STORAGE_BACKEND_PREF_KEY = 'ramti_storage_backend_v1';
+export const DRIVE_NOT_CONNECTED_CODE = 'drive/not-connected';
+
 export type StorageErrorKind =
+  | 'drive_not_connected'
   | 'not_activated'
   | 'unauthorized'
   | 'cors_or_network'
@@ -33,6 +39,58 @@ export interface StorageDiagnosticError {
   title: string;
   message: string;
   nextStep: string;
+}
+
+/**
+ * Returns the preferred media storage backend.
+ * Defaults to 'google_drive' (15 GB free, zero Firebase Blaze billing required).
+ */
+export function getPreferredStorageBackend(): StorageBackendMode {
+  try {
+    if (typeof localStorage === 'undefined') return 'google_drive';
+    const raw = localStorage.getItem(STORAGE_BACKEND_PREF_KEY);
+    return raw === 'firebase' ? 'firebase' : 'google_drive';
+  } catch {
+    return 'google_drive';
+  }
+}
+
+export function setPreferredStorageBackend(mode: StorageBackendMode): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(STORAGE_BACKEND_PREF_KEY, mode);
+  } catch {
+    // ignore storage errors in restricted contexts
+  }
+}
+
+export function createDriveNotConnectedError(context = 'upload files'): Error & { code: string } {
+  const err = new Error(
+    `Connect your free Google Drive (15 GB, no Firebase billing required) to ${context}.`,
+  ) as Error & { code: string };
+  err.code = DRIVE_NOT_CONNECTED_CODE;
+  return err;
+}
+
+export function isDriveNotConnectedError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  if ('code' in err && (err as { code?: unknown }).code === DRIVE_NOT_CONNECTED_CODE) return true;
+  const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+  return msg.includes('drive/not-connected') || msg.includes('connect your free google drive');
+}
+
+export function isPublicStoragePath(storagePath: string): boolean {
+  const clean = (storagePath || '').trim().replace(/^\/+/, '');
+  if (clean.startsWith('site/')) return true;
+  if (/^projects\/[^/]+\/(logos|banners|videos)\//.test(clean)) return true;
+  if (/^projects\/[^/]+\/albums\/[^/]+\/public\//.test(clean)) return true;
+  if (/^projects\/[^/]+\/documents\/public\//.test(clean)) return true;
+  return false;
+}
+
+export function isDocumentStoragePath(storagePath: string): boolean {
+  const clean = (storagePath || '').trim().replace(/^\/+/, '');
+  return /^projects\/[^/]+\/documents\//.test(clean);
 }
 
 export function getDocumentStorageZone(visibility?: DocumentVisibility): DocumentVisibility {
@@ -149,6 +207,15 @@ export function classifyStorageError(err: unknown): StorageDiagnosticError {
       : '';
   const msg = err instanceof Error ? err.message : String(err || '');
   const lower = msg.toLowerCase();
+
+  if (code === DRIVE_NOT_CONNECTED_CODE || lower.includes('drive/not-connected') || lower.includes('connect your free google drive')) {
+    return {
+      kind: 'drive_not_connected',
+      title: 'Connect Google Drive',
+      message: msg || 'Google Drive is not connected for this session yet.',
+      nextStep: 'Click Connect Google Drive to upload files to your free 15 GB Drive storage (no Firebase billing required).',
+    };
+  }
 
   if (code === 'storage/canceled') {
     return {

@@ -576,6 +576,111 @@ export interface AiRoutingSettingsRecord {
   updatedAt?: unknown;
 }
 
+// ─── RAMTi Software Update Center ─────────────────────────────────────
+export type SoftwareSourceProvider = 'github' | 'google_drive';
+export type SoftwareReleaseChannel = 'stable' | 'beta' | 'rc';
+export type SoftwareProductStatus = 'active' | 'maintenance' | 'archived';
+export type SoftwareReleaseStatus = 'published' | 'rejected' | 'archived';
+export type SoftwareUpdateJobTrigger = 'webhook' | 'poll' | 'manual' | 'retry';
+export type SoftwareUpdateJobStatus = 'pending' | 'processing' | 'succeeded' | 'failed' | 'skipped';
+
+export interface SoftwareProductRecord {
+  id: string;
+  name: string;
+  slug: string;
+  shortDescription: string;
+  currentStableVersion?: string;
+  currentBetaVersion?: string;
+  latestReleaseId?: string;
+  platform: string;
+  repositoryUrl?: string;
+  publicVisible: boolean;
+  status: SoftwareProductStatus;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface SoftwareSourceRecord {
+  id: string;
+  softwareId: string;
+  provider: SoftwareSourceProvider;
+  enabled: boolean;
+  repoOwner?: string;
+  repoName?: string;
+  driveFolderId?: string;
+  manifestFileName?: string;
+  pollIntervalMinutes: number;
+  allowedChannels: SoftwareReleaseChannel[];
+  lastCheckedAt?: string;
+  lastSeenRevision?: string;
+  lastError?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface SoftwareReleaseRecord {
+  id: string;
+  softwareId: string;
+  softwareName: string;
+  version: string;
+  previousVersion?: string;
+  sourceProvider: SoftwareSourceProvider;
+  sourceRef: string;
+  releaseChannel: SoftwareReleaseChannel;
+  status: SoftwareReleaseStatus;
+  releaseNotes: string;
+  releaseUrl?: string;
+  downloadUrl?: string;
+  checksumSha256?: string;
+  publishedAt: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface SoftwareUpdateJobRecord {
+  id: string;
+  sourceId: string;
+  softwareId: string;
+  provider: SoftwareSourceProvider;
+  trigger: SoftwareUpdateJobTrigger;
+  status: SoftwareUpdateJobStatus;
+  versionCandidate?: string;
+  releaseId?: string;
+  attempts: number;
+  errorMessage?: string;
+  pushSentCount?: number;
+  pushFailedCount?: number;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface SoftwareNotificationRecord {
+  id: string;
+  softwareId: string;
+  softwareName: string;
+  releaseId: string;
+  version: string;
+  releaseChannel: SoftwareReleaseChannel;
+  title: string;
+  summary: string;
+  targetUrl: string;
+  status: 'published';
+  createdAt?: unknown;
+}
+
+export interface SoftwareSubscriptionRecord {
+  uid: string;
+  email?: string;
+  subscribedSoftwareIds: string[];
+  channels: SoftwareReleaseChannel[];
+  inAppEnabled: boolean;
+  pushEnabled: boolean;
+  pushEndpoint?: string;
+  pushP256dh?: string;
+  pushAuth?: string;
+  updatedAt?: unknown;
+}
+
 export function slugify(input: string): string {
   return input
     .toLowerCase()

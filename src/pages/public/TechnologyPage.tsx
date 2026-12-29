@@ -71,8 +71,8 @@ export const TechnologyPage: React.FC = () => {
           ))}
         </section>
 
-        <section className="border-t border-[#252D3C]/80 pt-14">
-          <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-[var(--ramti-border)]/70 rounded-xl border border-[#252D3C]/80 bg-[#0B0E14]/75 mb-12">
+        <section className="border-t border-[var(--ramti-border)] pt-14">
+          <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-[var(--ramti-border)] rounded-xl border border-[var(--ramti-border)] bg-[var(--ramti-surface)] mb-12">
             <div className="px-6 py-5">
               <div className="font-display text-2xl sm:text-3xl font-semibold text-[var(--ramti-text)]">
                 <CountUpNumber value={docs.length} loading={loading} durationMs={850} />

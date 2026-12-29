@@ -17,8 +17,22 @@ import {
   getDocumentStorageZone,
   getAlbumStorageZone,
   classifyStorageError,
+  createDriveNotConnectedError,
+  getPreferredStorageBackend,
+  isDocumentStoragePath,
+  isDriveNotConnectedError,
+  isPublicStoragePath,
   type StorageErrorKind,
 } from './storageHelpers';
+import {
+  buildDrivePublicDownloadUrl,
+  buildDrivePublicImageUrl,
+  ensureHubSubfolder,
+  getInMemoryDriveToken,
+  setDriveFileAnyoneRead,
+  toGoogleDriveUri,
+  uploadDriveFileWithProgress,
+} from './googleDrive';
 
 export {
   ALLOWED_IMAGE_TYPES,
@@ -173,16 +187,95 @@ function putBlobRaw(
   });
 }
 
+function fileNameFromStoragePath(storagePath: string): string {
+  const segments = (storagePath || '').split('/').filter(Boolean);
+  return segments[segments.length - 1] || `upload-${Date.now()}`;
+}
+
+async function uploadSingleBlobToDrive(params: {
+  token: string;
+  storagePath: string;
+  blob: Blob;
+  contentType: string;
+  makePublic: boolean;
+  folderKind: 'mediaLibrary' | 'documents' | 'photoImports';
+  onProgress?: (pct: number) => void;
+}): Promise<{ fileId: string; storageUri: string; url: string }> {
+  const folderId = await ensureHubSubfolder(params.token, params.folderKind);
+  const fileName = fileNameFromStoragePath(params.storagePath);
+  const uploaded = await uploadDriveFileWithProgress(
+    params.token,
+    params.blob,
+    folderId,
+    fileName,
+    params.contentType || params.blob.type || 'application/octet-stream',
+    { onProgress: params.onProgress },
+  );
+  if (params.makePublic) {
+    await setDriveFileAnyoneRead(params.token, uploaded.id).catch((err) => {
+      console.warn('Could not mark Drive file publicly readable:', err);
+    });
+  }
+  const isImage = (params.contentType || params.blob.type || '').toLowerCase().startsWith('image/');
+  const url = params.makePublic
+    ? isImage
+      ? buildDrivePublicImageUrl(uploaded.id, 1600)
+      : buildDrivePublicDownloadUrl(uploaded.id)
+    : '';
+  return {
+    fileId: uploaded.id,
+    storageUri: toGoogleDriveUri(uploaded.id),
+    url,
+  };
+}
+
+function isNotActivatedError(err: unknown): boolean {
+  return classifyStorageError(err).kind === 'not_activated';
+}
+
 export async function uploadBlobToStorage(
   storagePath: string,
   blob: Blob,
   contentType: string,
   onProgress?: (pct: number) => void,
 ): Promise<string> {
+  const driveToken = getInMemoryDriveToken();
+  const makePublic = isPublicStoragePath(storagePath);
+  const folderKind = isDocumentStoragePath(storagePath) ? 'documents' : 'mediaLibrary';
+
+  if (getPreferredStorageBackend() === 'google_drive') {
+    if (!driveToken) {
+      throw createDriveNotConnectedError('upload media files');
+    }
+    const res = await uploadSingleBlobToDrive({
+      token: driveToken,
+      storagePath,
+      blob,
+      contentType,
+      makePublic,
+      folderKind,
+      onProgress,
+    });
+    return res.url || (contentType.startsWith('image/') ? buildDrivePublicImageUrl(res.fileId, 1600) : buildDrivePublicDownloadUrl(res.fileId));
+  }
+
   try {
     const uploadedRef = await putBlobRaw(storagePath, blob, contentType, onProgress);
     return await getDownloadURL(uploadedRef);
   } catch (err) {
+    if (isNotActivatedError(err) && driveToken) {
+      const res = await uploadSingleBlobToDrive({
+        token: driveToken,
+        storagePath,
+        blob,
+        contentType,
+        makePublic,
+        folderKind,
+        onProgress,
+      });
+      return res.url || buildDrivePublicImageUrl(res.fileId, 1600);
+    }
+    if (isDriveNotConnectedError(err)) throw err;
     throw formatClassifiedError(err);
   }
 }
@@ -194,12 +287,50 @@ export async function uploadDocumentToStorage(
   visibility: DocumentVisibility,
   onProgress?: (pct: number) => void,
 ): Promise<StorageDocumentUploadResult> {
+  const driveToken = getInMemoryDriveToken();
+  const makePublic = visibility === 'public';
+
+  if (getPreferredStorageBackend() === 'google_drive') {
+    if (!driveToken) {
+      throw createDriveNotConnectedError('upload documents');
+    }
+    const res = await uploadSingleBlobToDrive({
+      token: driveToken,
+      storagePath,
+      blob,
+      contentType,
+      makePublic,
+      folderKind: 'documents',
+      onProgress,
+    });
+    return {
+      storagePath: res.storageUri,
+      // Never generate public download links for private or restricted documents.
+      fileUrl: makePublic ? buildDrivePublicDownloadUrl(res.fileId) : '',
+    };
+  }
+
   try {
     const uploadedRef = await putBlobRaw(storagePath, blob, contentType, onProgress);
     // Never generate tokenized public download URLs for private or restricted documents.
     const fileUrl = visibility === 'public' ? await getDownloadURL(uploadedRef) : '';
     return { storagePath, fileUrl };
   } catch (err) {
+    if (isNotActivatedError(err) && driveToken) {
+      const res = await uploadSingleBlobToDrive({
+        token: driveToken,
+        storagePath,
+        blob,
+        contentType,
+        makePublic,
+        folderKind: 'documents',
+        onProgress,
+      });
+      return {
+        storagePath: res.storageUri,
+        fileUrl: makePublic ? buildDrivePublicDownloadUrl(res.fileId) : '',
+      };
+    }
     throw formatClassifiedError(err);
   }
 }
@@ -234,6 +365,25 @@ export async function uploadAlbumBlobToStorage(
   visibility: DocumentVisibility,
   onProgress?: (pct: number) => void,
 ): Promise<string> {
+  const driveToken = getInMemoryDriveToken();
+  const makePublic = visibility === 'public';
+
+  if (getPreferredStorageBackend() === 'google_drive') {
+    if (!driveToken) {
+      throw createDriveNotConnectedError('upload album photos');
+    }
+    const res = await uploadSingleBlobToDrive({
+      token: driveToken,
+      storagePath,
+      blob,
+      contentType,
+      makePublic,
+      folderKind: 'photoImports',
+      onProgress,
+    });
+    return makePublic ? buildDrivePublicImageUrl(res.fileId, 1600) : res.storageUri;
+  }
+
   try {
     const uploadedRef = await putBlobRaw(storagePath, blob, contentType, onProgress);
     if (visibility === 'public') {
@@ -241,6 +391,18 @@ export async function uploadAlbumBlobToStorage(
     }
     return `storage://${storagePath}`;
   } catch (err) {
+    if (isNotActivatedError(err) && driveToken) {
+      const res = await uploadSingleBlobToDrive({
+        token: driveToken,
+        storagePath,
+        blob,
+        contentType,
+        makePublic,
+        folderKind: 'photoImports',
+        onProgress,
+      });
+      return makePublic ? buildDrivePublicImageUrl(res.fileId, 1600) : res.storageUri;
+    }
     throw formatClassifiedError(err);
   }
 }

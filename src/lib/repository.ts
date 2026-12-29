@@ -45,6 +45,13 @@ import {
   type ProjectTimelineEventRecord,
   type ProjectApprovalRequestRecord,
   type AiRoutingSettingsRecord,
+  type SoftwareProductRecord,
+  type SoftwareSourceRecord,
+  type SoftwareReleaseRecord,
+  type SoftwareUpdateJobRecord,
+  type SoftwareNotificationRecord,
+  type SoftwareSubscriptionRecord,
+  type SoftwareReleaseChannel,
 } from './types';
 import { DEFAULT_CHAT_CHANNELS, DEFAULT_SUBSCRIPTION_PLANS } from './chatAndSubscriptions';
 import {
@@ -2423,5 +2430,243 @@ export async function adminSaveAiRoutingSettingsToFirestore(
   }
 }
 
+// ─── RAMTi Software Update Center Repository ─────────────────────────
+export async function listPublicSoftwareProducts(): Promise<SoftwareProductRecord[]> {
+  try {
+    const q = query(
+      collection(db, 'software_products'),
+      where('publicVisible', '==', true),
+      limit(100),
+    );
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<SoftwareProductRecord, 'id'>) }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  } catch (err) {
+    console.warn('Public software products query error:', err);
+    return [];
+  }
+}
 
+export async function listPublicSoftwareReleases(softwareId?: string): Promise<SoftwareReleaseRecord[]> {
+  try {
+    const constraints = [where('status', '==', 'published')];
+    if (softwareId) constraints.push(where('softwareId', '==', softwareId));
+    const q = query(collection(db, 'software_releases'), ...constraints, limit(150));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<SoftwareReleaseRecord, 'id'>) }))
+      .sort((a, b) => (b.publishedAt || '').localeCompare(a.publishedAt || ''));
+  } catch (err) {
+    console.warn('Public software releases query error:', err);
+    return [];
+  }
+}
 
+export async function listPublicSoftwareNotifications(maxItems = 25): Promise<SoftwareNotificationRecord[]> {
+  try {
+    const q = query(
+      collection(db, 'software_notifications'),
+      where('status', '==', 'published'),
+      limit(Math.min(Math.max(maxItems, 5), 50)),
+    );
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<SoftwareNotificationRecord, 'id'>) }))
+      .sort((a, b) => {
+        const at = (a.createdAt as { seconds?: number })?.seconds || 0;
+        const bt = (b.createdAt as { seconds?: number })?.seconds || 0;
+        return bt - at;
+      });
+  } catch (err) {
+    console.warn('Public software notifications query error:', err);
+    return [];
+  }
+}
+
+export async function getUserSoftwareSubscription(uid: string): Promise<SoftwareSubscriptionRecord | null> {
+  if (!uid) return null;
+  try {
+    const snap = await getDoc(doc(db, 'software_subscriptions', uid));
+    if (!snap.exists()) return null;
+    return snap.data() as SoftwareSubscriptionRecord;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveUserSoftwareSubscription(
+  input: Omit<SoftwareSubscriptionRecord, 'updatedAt'>,
+): Promise<void> {
+  const uid = input.uid.trim();
+  if (!uid) throw new Error('Signed-in user ID required.');
+  const payload = cleanPayload({
+    uid,
+    email: input.email ? input.email.trim().slice(0, 160) : undefined,
+    subscribedSoftwareIds: Array.from(new Set(input.subscribedSoftwareIds)).slice(0, 50),
+    channels: Array.from(new Set(input.channels)).slice(0, 5) as SoftwareReleaseChannel[],
+    inAppEnabled: Boolean(input.inAppEnabled),
+    pushEnabled: Boolean(input.pushEnabled),
+    pushEndpoint: input.pushEndpoint !== undefined ? input.pushEndpoint.trim().slice(0, 1000) : undefined,
+    pushP256dh: input.pushP256dh !== undefined ? input.pushP256dh.trim().slice(0, 240) : undefined,
+    pushAuth: input.pushAuth !== undefined ? input.pushAuth.trim().slice(0, 120) : undefined,
+    updatedAt: serverTimestamp(),
+  });
+  try {
+    await setDoc(doc(db, 'software_subscriptions', uid), payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `software_subscriptions/${uid}`);
+  }
+}
+
+export async function adminListSoftwareProducts(): Promise<SoftwareProductRecord[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'software_products'), limit(100)));
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<SoftwareProductRecord, 'id'>) }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'software_products');
+  }
+}
+
+export async function adminSaveSoftwareProduct(
+  input: Omit<SoftwareProductRecord, 'id' | 'createdAt' | 'updatedAt'>,
+  existingId?: string,
+): Promise<string> {
+  const slug = slugify(input.slug || input.name);
+  const id = existingId || slug || safeId('sw');
+  const payload = cleanPayload({
+    name: input.name.trim().slice(0, 120),
+    slug,
+    shortDescription: input.shortDescription.trim().slice(0, 400),
+    currentStableVersion: input.currentStableVersion?.trim().slice(0, 64),
+    currentBetaVersion: input.currentBetaVersion?.trim().slice(0, 64),
+    latestReleaseId: input.latestReleaseId?.trim().slice(0, 128),
+    platform: input.platform.trim().slice(0, 80) || 'Windows / Web',
+    repositoryUrl: input.repositoryUrl?.trim().slice(0, 500),
+    publicVisible: Boolean(input.publicVisible),
+    status: input.status || 'active',
+    updatedAt: serverTimestamp(),
+  });
+  try {
+    if (existingId) {
+      await updateDoc(doc(db, 'software_products', id), payload);
+      await logActivity('update', 'software_product', `Updated software "${input.name}"`, id);
+    } else {
+      await setDoc(doc(db, 'software_products', id), {
+        ...payload,
+        createdAt: serverTimestamp(),
+      });
+      await logActivity('create', 'software_product', `Registered software "${input.name}"`, id);
+    }
+    return id;
+  } catch (err) {
+    handleFirestoreError(err, existingId ? OperationType.UPDATE : OperationType.CREATE, `software_products/${id}`);
+  }
+}
+
+export async function adminDeleteSoftwareProduct(id: string, name: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'software_products', id));
+    await logActivity('delete', 'software_product', `Removed software "${name}"`, id);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `software_products/${id}`);
+  }
+}
+
+export async function adminListSoftwareSources(): Promise<SoftwareSourceRecord[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'software_sources'), limit(150)));
+    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SoftwareSourceRecord, 'id'>) }));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'software_sources');
+  }
+}
+
+export async function adminSaveSoftwareSource(
+  input: Omit<SoftwareSourceRecord, 'id' | 'createdAt' | 'updatedAt'>,
+  existingId?: string,
+): Promise<string> {
+  const id = existingId || safeId('src');
+  const payload = cleanPayload({
+    softwareId: input.softwareId.trim(),
+    provider: input.provider,
+    enabled: Boolean(input.enabled),
+    repoOwner: input.repoOwner?.trim().slice(0, 100),
+    repoName: input.repoName?.trim().slice(0, 120),
+    driveFolderId: input.driveFolderId?.trim().slice(0, 160),
+    manifestFileName: (input.manifestFileName?.trim() || 'release.json').slice(0, 120),
+    pollIntervalMinutes: Math.min(1440, Math.max(1, Math.round(input.pollIntervalMinutes || 10))),
+    allowedChannels: (input.allowedChannels?.length ? input.allowedChannels : ['stable']).slice(0, 5),
+    lastCheckedAt: input.lastCheckedAt?.slice(0, 60),
+    lastSeenRevision: input.lastSeenRevision?.slice(0, 180),
+    lastError: input.lastError?.slice(0, 500),
+    updatedAt: serverTimestamp(),
+  });
+  try {
+    if (existingId) {
+      await updateDoc(doc(db, 'software_sources', id), payload);
+      await logActivity('update', 'software_source', `Updated ${input.provider} source for ${input.softwareId}`, id);
+    } else {
+      await setDoc(doc(db, 'software_sources', id), {
+        ...payload,
+        createdAt: serverTimestamp(),
+      });
+      await logActivity('create', 'software_source', `Connected ${input.provider} source for ${input.softwareId}`, id);
+    }
+    return id;
+  } catch (err) {
+    handleFirestoreError(err, existingId ? OperationType.UPDATE : OperationType.CREATE, `software_sources/${id}`);
+  }
+}
+
+export async function adminDeleteSoftwareSource(id: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'software_sources', id));
+    await logActivity('delete', 'software_source', `Removed release source ${id}`, id);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `software_sources/${id}`);
+  }
+}
+
+export async function adminListSoftwareReleases(): Promise<SoftwareReleaseRecord[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'software_releases'), limit(200)));
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<SoftwareReleaseRecord, 'id'>) }))
+      .sort((a, b) => (b.publishedAt || '').localeCompare(a.publishedAt || ''));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'software_releases');
+  }
+}
+
+export async function adminUpdateSoftwareReleaseStatus(
+  releaseId: string,
+  status: SoftwareReleaseRecord['status'],
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'software_releases', releaseId), {
+      status,
+      updatedAt: serverTimestamp(),
+    });
+    await logActivity('update', 'software_release', `Set release ${releaseId} to ${status}`, releaseId);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `software_releases/${releaseId}`);
+  }
+}
+
+export async function adminListSoftwareUpdateJobs(): Promise<SoftwareUpdateJobRecord[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'software_update_jobs'), limit(150)));
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<SoftwareUpdateJobRecord, 'id'>) }))
+      .sort((a, b) => {
+        const at = (a.createdAt as { seconds?: number })?.seconds || 0;
+        const bt = (b.createdAt as { seconds?: number })?.seconds || 0;
+        return bt - at;
+      });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'software_update_jobs');
+  }
+}

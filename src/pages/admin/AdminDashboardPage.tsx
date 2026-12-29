@@ -70,6 +70,7 @@ import { AdminWorkspaceStudio } from './AdminWorkspaceStudio';
 import { AdminChatSubscriptions } from './AdminChatSubscriptions';
 import { AdminProjectApprovals } from './AdminProjectApprovals';
 import { AdminAiRouterConsole } from './AdminAiRouterConsole';
+import { AdminSoftwareUpdateCenter } from './AdminSoftwareUpdateCenter';
 
 export const AdminDashboardPage: React.FC = () => {
   const { user, authReady, isSuperAdmin } = useAuth();
@@ -241,6 +242,7 @@ export const AdminDashboardPage: React.FC = () => {
               onRefresh={refreshAll}
             />
           )}
+          {section === 'software-updates' && <AdminSoftwareUpdateCenter />}
           {section === 'workspace' && <AdminWorkspaceStudio projects={projects} />}
           {section === 'projects' && (
             <AdminProjects

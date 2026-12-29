@@ -113,26 +113,63 @@ test('effects, sound default-OFF policy, and executive defaults normalize safely
   assert.equal(normalized.executives.length, 3);
   assert.equal(normalized.executives[0].name, 'Ruben Llego');
   assert.equal(normalized.executives[0].roleBadge, 'OWNER');
+  assert.equal(normalized.executives[0].designation, 'Owner / Software Head Engineer');
   assert.equal(normalized.executives[0].avatarUrl, '');
   assert.equal(normalized.executives[1].id, 'partner');
-  assert.equal(normalized.executives[1].name, 'Dan Ong (Mine Ong)');
-  assert.equal(normalized.executives[1].roleBadge, 'PARTNER');
+  assert.equal(normalized.executives[1].name, 'Elnombre Dan-Ong');
+  assert.equal(normalized.executives[1].roleBadge, 'CO-OWNER');
+  assert.equal(normalized.executives[1].designation, 'Co-Owner / Financial Manager');
   assert.equal(normalized.executives[1].avatarUrl, '');
   assert.equal(normalized.executives[2].id, 'partner-bmw-nerd');
-  assert.equal(normalized.executives[2].name, 'Sean Schultz (BMW Nerd)');
-  assert.equal(normalized.executives[2].roleBadge, 'PARTNER');
+  assert.equal(normalized.executives[2].name, 'Sean Schultz (BMWnerd)');
+  assert.equal(normalized.executives[2].roleBadge, 'CO-OWNER');
+  assert.equal(normalized.executives[2].designation, 'Co-Owner / Fuse Lab Engineer · BMWnerd');
 
-  // Legacy configs with custom edits or doubled entries cleanly normalize into 3 canonical executive profiles
+  // Legacy configs with custom avatars or edits cleanly upgrade to canonical team credentials while preserving avatars
   const legacy = normalizeVisualConfig({
     executives: [
-      { ...normalized.executives[0], summary: 'Custom owner bio' },
-      { ...normalized.executives[1], avatarUrl: 'https://example.com/custom-avatar.jpg' },
+      {
+        id: 'owner',
+        name: 'Ruben Llego',
+        designation: 'Owner & Head Developer',
+        category: 'Lead Systems Architect',
+        avatarUrl: 'https://example.com/ruben-avatar.jpg',
+      },
+      {
+        id: 'partner',
+        name: 'Dan Ong (Mine Ong)',
+        designation: 'Investor & Co-owner · Strategic Partner',
+        avatarUrl: 'https://example.com/custom-avatar.jpg',
+      },
+      {
+        id: 'partner-bmw-nerd',
+        name: 'BMW Nerd',
+        designation: 'Technical Partner · Pioneer & Specialist',
+        avatarUrl: 'https://example.com/sean-avatar.jpg',
+      },
     ],
   });
   assert.equal(legacy.executives.length, 3);
-  assert.equal(legacy.executives[0].summary, 'Custom owner bio');
-  assert.equal(legacy.executives[1].name, 'Dan Ong (Mine Ong)');
+  assert.equal(legacy.executives[0].designation, 'Owner / Software Head Engineer');
+  assert.equal(legacy.executives[0].avatarUrl, 'https://example.com/ruben-avatar.jpg');
+  assert.equal(legacy.executives[1].name, 'Elnombre Dan-Ong');
+  assert.equal(legacy.executives[1].roleBadge, 'CO-OWNER');
   assert.equal(legacy.executives[1].avatarUrl, 'https://example.com/custom-avatar.jpg');
   assert.equal(legacy.executives[2].id, 'partner-bmw-nerd');
+  assert.equal(legacy.executives[2].name, 'Sean Schultz (BMWnerd)');
+  assert.equal(legacy.executives[2].designation, 'Co-Owner / Fuse Lab Engineer · BMWnerd');
+  assert.equal(legacy.executives[2].avatarUrl, 'https://example.com/sean-avatar.jpg');
+
+  // Custom future edits made in Visual Editor are preserved
+  const customized = normalizeVisualConfig({
+    executives: [
+      { ...normalized.executives[0], summary: 'Updated custom owner summary' },
+      { ...normalized.executives[1], summary: 'Updated custom Elnombre summary' },
+      { ...normalized.executives[2], summary: 'Updated custom Sean summary' },
+    ],
+  });
+  assert.equal(customized.executives[0].summary, 'Updated custom owner summary');
+  assert.equal(customized.executives[1].summary, 'Updated custom Elnombre summary');
+  assert.equal(customized.executives[2].summary, 'Updated custom Sean summary');
 });
 

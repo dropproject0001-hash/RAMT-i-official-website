@@ -660,6 +660,128 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["paidFallbackEnabled", "autoAttachConfidenceThreshold", "cooldownSeconds", "maxRetriesPerModel", "autoPublishVisualUpdates", "updatedBy", "updatedAt"]
+    },
+    "SoftwareProduct": {
+      "title": "SoftwareProduct",
+      "description": "Registered RAMTi software application tracked by the Software Update Center.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "slug": { "type": "string", "minLength": 1, "maxLength": 140, "pattern": "^[a-z0-9\\-]+$" },
+        "shortDescription": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "currentStableVersion": { "type": "string", "maxLength": 64 },
+        "currentBetaVersion": { "type": "string", "maxLength": 64 },
+        "latestReleaseId": { "type": "string", "maxLength": 128 },
+        "platform": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "repositoryUrl": { "type": "string", "maxLength": 500 },
+        "publicVisible": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["active", "maintenance", "archived"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "slug", "shortDescription", "platform", "publicVisible", "status", "createdAt", "updatedAt"]
+    },
+    "SoftwareSource": {
+      "title": "SoftwareSource",
+      "description": "Super Admin-only release source configuration (GitHub repository or Google Drive folder; never stores raw secrets).",
+      "type": "object",
+      "properties": {
+        "softwareId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "provider": { "type": "string", "enum": ["github", "google_drive"] },
+        "enabled": { "type": "boolean" },
+        "repoOwner": { "type": "string", "maxLength": 100 },
+        "repoName": { "type": "string", "maxLength": 120 },
+        "driveFolderId": { "type": "string", "maxLength": 160 },
+        "manifestFileName": { "type": "string", "maxLength": 120 },
+        "pollIntervalMinutes": { "type": "integer" },
+        "allowedChannels": { "type": "array", "items": { "type": "string" } },
+        "lastCheckedAt": { "type": "string", "maxLength": 60 },
+        "lastSeenRevision": { "type": "string", "maxLength": 180 },
+        "lastError": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["softwareId", "provider", "enabled", "pollIntervalMinutes", "allowedChannels", "createdAt", "updatedAt"]
+    },
+    "SoftwareRelease": {
+      "title": "SoftwareRelease",
+      "description": "Verified software release ledger record; public-readable only when published.",
+      "type": "object",
+      "properties": {
+        "softwareId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "softwareName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "version": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "previousVersion": { "type": "string", "maxLength": 64 },
+        "sourceProvider": { "type": "string", "enum": ["github", "google_drive"] },
+        "sourceRef": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "releaseChannel": { "type": "string", "enum": ["stable", "beta", "rc"] },
+        "status": { "type": "string", "enum": ["published", "rejected", "archived"] },
+        "releaseNotes": { "type": "string", "maxLength": 8000 },
+        "releaseUrl": { "type": "string", "maxLength": 600 },
+        "downloadUrl": { "type": "string", "maxLength": 600 },
+        "checksumSha256": { "type": "string", "maxLength": 128 },
+        "publishedAt": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["softwareId", "softwareName", "version", "sourceProvider", "sourceRef", "releaseChannel", "status", "releaseNotes", "publishedAt", "createdAt", "updatedAt"]
+    },
+    "SoftwareUpdateJob": {
+      "title": "SoftwareUpdateJob",
+      "description": "Super Admin-only audit and retry log for release ingestion and notification delivery jobs.",
+      "type": "object",
+      "properties": {
+        "sourceId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "softwareId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "provider": { "type": "string", "enum": ["github", "google_drive"] },
+        "trigger": { "type": "string", "enum": ["webhook", "poll", "manual", "retry"] },
+        "status": { "type": "string", "enum": ["pending", "processing", "succeeded", "failed", "skipped"] },
+        "versionCandidate": { "type": "string", "maxLength": 64 },
+        "releaseId": { "type": "string", "maxLength": 128 },
+        "attempts": { "type": "integer" },
+        "errorMessage": { "type": "string", "maxLength": 500 },
+        "pushSentCount": { "type": "integer" },
+        "pushFailedCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["sourceId", "softwareId", "provider", "trigger", "status", "attempts", "createdAt", "updatedAt"]
+    },
+    "SoftwareNotification": {
+      "title": "SoftwareNotification",
+      "description": "Public in-app notification feed entry for published software releases.",
+      "type": "object",
+      "properties": {
+        "softwareId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "softwareName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "releaseId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "version": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "releaseChannel": { "type": "string", "enum": ["stable", "beta", "rc"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "targetUrl": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "status": { "type": "string", "enum": ["published"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["softwareId", "softwareName", "releaseId", "version", "releaseChannel", "title", "summary", "targetUrl", "status", "createdAt"]
+    },
+    "SoftwareSubscription": {
+      "title": "SoftwareSubscription",
+      "description": "Private user-scoped per-software notification preferences and Web Push endpoint binding.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 160 },
+        "subscribedSoftwareIds": { "type": "array", "items": { "type": "string" } },
+        "channels": { "type": "array", "items": { "type": "string" } },
+        "inAppEnabled": { "type": "boolean" },
+        "pushEnabled": { "type": "boolean" },
+        "pushEndpoint": { "type": "string", "maxLength": 1000 },
+        "pushP256dh": { "type": "string", "maxLength": 240 },
+        "pushAuth": { "type": "string", "maxLength": 120 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "subscribedSoftwareIds", "channels", "inAppEnabled", "pushEnabled", "updatedAt"]
     }
   },
   "firestore": {
@@ -693,6 +815,12 @@
     "/ai_model_registry/{modelDocId}": { "schema": { "$ref": "#/entities/AiModelRegistryEntry" }, "description": "Admin-only registry of Gemini models, availability, priority, and health telemetry." },
     "/ai_routing_logs/{logId}": { "schema": { "$ref": "#/entities/AiRoutingLog" }, "description": "Admin-only transparent AI model routing logs." },
     "/ai_processing_queue/{jobId}": { "schema": { "$ref": "#/entities/AiProcessingJob" }, "description": "Deferred AI task queue for free-tier rate limit recovery." },
-    "/ai_routing_settings/{settingId}": { "schema": { "$ref": "#/entities/AiRoutingSettings" }, "description": "Admin-only AI routing & cost protection settings." }
+    "/ai_routing_settings/{settingId}": { "schema": { "$ref": "#/entities/AiRoutingSettings" }, "description": "Admin-only AI routing & cost protection settings." },
+    "/software_products/{softwareId}": { "schema": { "$ref": "#/entities/SoftwareProduct" }, "description": "Registered RAMTi software applications tracked for automatic release updates." },
+    "/software_sources/{sourceId}": { "schema": { "$ref": "#/entities/SoftwareSource" }, "description": "Super Admin-only release source definitions (GitHub repo or Google Drive folder; no secrets)." },
+    "/software_releases/{releaseId}": { "schema": { "$ref": "#/entities/SoftwareRelease" }, "description": "Verified software releases; publicly readable only when published." },
+    "/software_update_jobs/{jobId}": { "schema": { "$ref": "#/entities/SoftwareUpdateJob" }, "description": "Super Admin-only ingestion, delivery, and retry job log." },
+    "/software_notifications/{notificationId}": { "schema": { "$ref": "#/entities/SoftwareNotification" }, "description": "Published in-app software release notices for the header bell feed." },
+    "/software_subscriptions/{uid}": { "schema": { "$ref": "#/entities/SoftwareSubscription" }, "description": "Private owner-only per-software notification preferences and Web Push subscription." }
   }
 }

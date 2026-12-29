@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Check, X } from 'lucide-react';
 import {
   INDUSTRIAL_FINISHES,
@@ -6,6 +6,10 @@ import {
   type IndustrialFinishId,
 } from '../../contexts/ThemeContext';
 import { useToast } from '../../contexts/ToastContext';
+import {
+  readVisualFxEnabled,
+  writeVisualFxEnabled,
+} from './VisualEffectsLayer';
 
 interface AppearanceDrawerProps {
   open: boolean;
@@ -15,6 +19,7 @@ interface AppearanceDrawerProps {
 export const AppearanceDrawer: React.FC<AppearanceDrawerProps> = ({ open, onClose }) => {
   const { themeMode, finishId, setThemeMode, setFinishId } = useTheme();
   const { info } = useToast();
+  const [fxEnabled, setFxEnabled] = useState<boolean>(readVisualFxEnabled);
 
   useEffect(() => {
     if (!open) return;
@@ -30,6 +35,13 @@ export const AppearanceDrawer: React.FC<AppearanceDrawerProps> = ({ open, onClos
   const handleFinishSelect = (id: IndustrialFinishId, label: string) => {
     setFinishId(id);
     info(`Finish set to ${label}`);
+  };
+
+  const handleToggleFx = () => {
+    const next = !fxEnabled;
+    setFxEnabled(next);
+    writeVisualFxEnabled(next);
+    info(next ? 'Visual effects enabled' : 'Visual effects reduced');
   };
 
   const isDark = themeMode === 'dark';
@@ -138,10 +150,31 @@ export const AppearanceDrawer: React.FC<AppearanceDrawerProps> = ({ open, onClos
               })}
             </div>
           </div>
+
+          <div>
+            <div className="text-[12px] mb-3" style={{ color: 'var(--ink-muted)' }}>
+              Visual Effects
+            </div>
+            <button
+              type="button"
+              onClick={handleToggleFx}
+              data-testid="toggle-visual-fx-btn"
+              className="w-full py-3 px-4 border flex items-center justify-between text-[13px] font-medium transition-colors"
+              style={{
+                borderColor: 'var(--rule-strong)',
+                backgroundColor: fxEnabled ? 'var(--bg)' : 'transparent',
+              }}
+            >
+              <span>Cursor Light &amp; Scroll Track</span>
+              <span className="font-mono text-[11px]" style={{ color: fxEnabled ? 'var(--accent)' : 'var(--ink-subtle)' }}>
+                {fxEnabled ? 'Active' : 'Off'}
+              </span>
+            </button>
+          </div>
         </div>
 
         <p className="text-[12px] leading-relaxed pt-8" style={{ color: 'var(--ink-subtle)' }}>
-          Preferences save automatically and apply across all public pages and the AutoSync bench oscilloscope.
+          Preferences save automatically and apply across all public pages and live 3D viewports.
         </p>
       </div>
     </div>

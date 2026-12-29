@@ -3,6 +3,8 @@ import test from 'node:test';
 import {
   buildBackupFileName,
   buildDriveFolderQuery,
+  buildDrivePublicDownloadUrl,
+  buildDrivePublicImageUrl,
   classifyDriveFileKind,
   DRIVE_FOLDER_MIME,
   escapeDriveQuery,
@@ -89,4 +91,19 @@ test('gdrive URI helpers round-trip cleanly', () => {
 test('buildBackupFileName produces sortable UTC JSON filenames', () => {
   const name = buildBackupFileName(new Date('2026-12-28T06:05:00Z'));
   assert.equal(name, 'innovation-hub-backup-2026-12-28-0605.json');
+});
+
+test('buildDrivePublicImageUrl and buildDrivePublicDownloadUrl encode file IDs and clamp width', () => {
+  assert.equal(
+    buildDrivePublicImageUrl('abc123', 1600),
+    'https://drive.google.com/thumbnail?id=abc123&sz=w1600',
+  );
+  assert.equal(
+    buildDrivePublicImageUrl('abc/123', 9999),
+    'https://drive.google.com/thumbnail?id=abc%2F123&sz=w2400',
+  );
+  assert.equal(
+    buildDrivePublicDownloadUrl('doc-id_1'),
+    'https://drive.google.com/uc?export=download&id=doc-id_1',
+  );
 });

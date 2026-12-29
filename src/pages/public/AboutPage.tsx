@@ -5,6 +5,7 @@ import { INITIAL_SITE_SETTINGS, GENERATED_BANNERS } from '../../lib/seedData';
 import type { SiteSettingsRecord } from '../../lib/types';
 import { SafeImage } from '../../components/SafeImage';
 import { CountUpNumber } from '../../components/CountUpNumber';
+import { TeamCredentialsSection } from '../../components/TeamCredentialsSection';
 
 export const AboutPage: React.FC = () => {
   const { settings } = useOutletContext<{ settings: SiteSettingsRecord | null }>();
@@ -49,7 +50,7 @@ export const AboutPage: React.FC = () => {
           </div>
         </div>
 
-        <section className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-[var(--ramti-border)]/70 rounded-xl border border-[#252D3C]/80 bg-[#0B0E14]/75">
+        <section className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-[var(--ramti-border)] rounded-xl border border-[var(--ramti-border)] bg-[var(--ramti-surface)]">
           <div className="px-6 py-5">
             <div className="font-display text-2xl sm:text-3xl font-semibold text-[var(--ramti-text)]">
               <CountUpNumber value={9} durationMs={850} />
@@ -90,6 +91,8 @@ export const AboutPage: React.FC = () => {
             ))}
           </div>
         </section>
+
+        <TeamCredentialsSection variant="hub" />
       </div>
     </div>
   );

@@ -14,6 +14,7 @@ import { InnovationsPage } from './pages/public/InnovationsPage';
 import { TechnologyPage } from './pages/public/TechnologyPage';
 import { GalleryPage } from './pages/public/GalleryPage';
 import { UpdatesPage } from './pages/public/UpdatesPage';
+import { SoftwareUpdatesPage } from './pages/public/SoftwareUpdatesPage';
 import { AboutPage } from './pages/public/AboutPage';
 import { ContactPage } from './pages/public/ContactPage';
 import { ChatHubPage } from './pages/public/ChatHubPage';
@@ -43,6 +44,7 @@ export default function App() {
                   <Route path="/technology" element={<TechnologyPage />} />
                   <Route path="/gallery" element={<GalleryPage />} />
                   <Route path="/updates" element={<UpdatesPage />} />
+                  <Route path="/software-updates" element={<SoftwareUpdatesPage />} />
                   <Route path="/about" element={<AboutPage />} />
                   <Route path="/contact" element={<ContactPage />} />
                   <Route path="/chat-hub" element={<ChatHubPage />} />

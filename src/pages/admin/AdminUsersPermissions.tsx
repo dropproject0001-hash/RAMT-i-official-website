@@ -200,32 +200,32 @@ export const AdminUsersPermissions: React.FC<AdminUsersPermissionsProps> = ({
                   onClick={() =>
                     setEditing({
                       ...editing,
-                      displayName: 'Sean Schultz (BMW Nerd)',
+                      displayName: 'Sean Schultz (BMWnerd)',
                       email: 'sean.schultz@bmw.com',
                       role: 'super_admin',
                       status: 'active',
-                      notes: 'Pioneer Technician & Director · BMW & Italian Supercars Specialist',
+                      notes: 'Co-Owner / Fuse Lab Engineer · Florida Autoelectrical Mechanic & Expert with Italian Cars',
                     })
                   }
                   className="rounded border border-[#252D3C] bg-[#171C26] px-2.5 py-1 text-xs text-emerald-400 hover:border-[#2E8BFF]"
                 >
-                  + Sir Sean Schultz
+                  + Sean Schultz (BMWnerd)
                 </button>
                 <button
                   type="button"
                   onClick={() =>
                     setEditing({
                       ...editing,
-                      displayName: 'Dan Ong (Mine Ong)',
+                      displayName: 'Elnombre Dan-Ong',
                       email: 'danong@ramt.io',
                       role: 'super_admin',
                       status: 'active',
-                      notes: 'Investor & Co-owner · Strategic Partner & Product Operations',
+                      notes: 'Co-Owner / Financial Manager · Foundation Partner · Autoelectrical Technician & ECU Remapping & Repair Expert',
                     })
                   }
                   className="rounded border border-[#252D3C] bg-[#171C26] px-2.5 py-1 text-xs text-[#22D3EE] hover:border-[#2E8BFF]"
                 >
-                  + Sir Dan Ong
+                  + Elnombre Dan-Ong
                 </button>
               </div>
             </div>

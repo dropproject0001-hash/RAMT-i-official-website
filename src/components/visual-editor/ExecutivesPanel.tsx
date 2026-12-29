@@ -89,24 +89,25 @@ export const ExecutivesPanel: React.FC<ExecutivesPanelProps> = ({
           Executive Credentials
         </div>
         <p className="mt-0.5 text-[11px] text-[#93A0B4]">
-          Manage Owner & Strategic Partner portraits and verified profiles. Use real photos only.
+          Manage Owner &amp; Co-Owner leadership portraits and verified team credentials. Use real photos only.
         </p>
       </div>
 
-      {/* Owner / Partner Tab Switcher (design-inspired) */}
-      <div className="grid grid-cols-2 gap-1.5 rounded-lg border border-[#252D3C] bg-[#0B0E14] p-1">
+      {/* Team Member Tab Switcher */}
+      <div className="grid grid-cols-3 gap-1.5 rounded-lg border border-[#252D3C] bg-[#0B0E14] p-1">
         {executives.map((exec) => (
           <button
             key={exec.id}
             type="button"
             onClick={() => setActiveId(exec.id)}
-            className={`rounded-md py-2 px-2 text-xs font-semibold transition-all truncate ${
+            title={`${exec.name} (${exec.roleBadge})`}
+            className={`rounded-md py-2 px-1.5 text-[11px] font-semibold transition-all truncate ${
               active.id === exec.id
                 ? 'bg-[#2E8BFF] text-white shadow-[0_0_16px_rgba(46,139,255,0.4)]'
                 : 'text-[#93A0B4] hover:text-white'
             }`}
           >
-            {exec.roleBadge === 'OWNER' ? 'Owner Profile' : exec.roleBadge === 'PARTNER' ? 'Partner Profile' : exec.name}
+            {exec.name.split(/\s+/)[0]}
           </button>
         ))}
       </div>

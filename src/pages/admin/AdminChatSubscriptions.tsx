@@ -483,10 +483,10 @@ export const AdminChatSubscriptions: React.FC<AdminChatSubscriptionsProps> = ({
                       onClick={() =>
                         setEditingMember((prev) => ({
                           ...prev,
-                          registeredDisplayName: 'Dan Ong (Mine Ong)',
+                          registeredDisplayName: 'Elnombre Dan-Ong',
                           memberRole: 'team_panel',
                           planKey: 'workshop_sponsor',
-                          specialty: 'Investor & Co-owner · Strategic Investor & Product Operations Sponsor',
+                          specialty: 'Co-Owner / Financial Manager · Foundation Partner · Autoelectrical Technician & ECU Remapping and Repair Expert',
                           status: 'active',
                           chatEnabled: true,
                           prototypeAccess: true,
@@ -494,17 +494,17 @@ export const AdminChatSubscriptions: React.FC<AdminChatSubscriptionsProps> = ({
                       }
                       className="rounded border border-[#252D3C] bg-[#0B0E14] px-2.5 py-1 text-[11px] text-[#22D3EE] hover:border-[#2E8BFF]"
                     >
-                      Dan Ong (Co-owner & Partner)
+                      Elnombre Dan-Ong (Co-Owner)
                     </button>
                     <button
                       type="button"
                       onClick={() =>
                         setEditingMember((prev) => ({
                           ...prev,
-                          registeredDisplayName: 'Sean Schultz (BMW Nerd)',
+                          registeredDisplayName: 'Sean Schultz (BMWnerd)',
                           memberRole: 'pioneer_technician',
                           planKey: 'workshop_sponsor',
-                          specialty: 'Pioneer Technician & Director · BMW & Italian Supercars Specialist',
+                          specialty: 'Co-Owner / Fuse Lab Engineer · Florida Autoelectrical Mechanic & Expert with Italian Cars',
                           status: 'active',
                           chatEnabled: true,
                           prototypeAccess: true,
@@ -512,7 +512,7 @@ export const AdminChatSubscriptions: React.FC<AdminChatSubscriptionsProps> = ({
                       }
                       className="rounded border border-[#252D3C] bg-[#0B0E14] px-2.5 py-1 text-[11px] text-emerald-400 hover:border-[#2E8BFF]"
                     >
-                      Sean Schultz (BMW Nerd)
+                      Sean Schultz (BMWnerd)
                     </button>
                   </div>
                   <div>

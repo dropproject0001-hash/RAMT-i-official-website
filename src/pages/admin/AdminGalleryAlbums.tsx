@@ -42,7 +42,11 @@ import {
   isAlbumStoragePathAligned,
 } from '../../lib/storageHelpers';
 import { computeFileSha256 } from '../../lib/projectFiles';
-import { uploadAlbumPhotoSafely } from '../../lib/albumPhotoUpload';
+import {
+  isStorageOrDriveSetupError,
+  uploadAlbumPhotoSafely,
+} from '../../lib/albumPhotoUpload';
+import { useOptionalGoogleDrive } from '../../contexts/GoogleDriveContext';
 import {
   findDuplicateMediaBySha256,
   runConcurrentQueue,
@@ -94,6 +98,7 @@ export const AdminGalleryAlbums: React.FC<AdminGalleryAlbumsProps> = ({
   onRefresh,
 }) => {
   const toast = useToast();
+  const drive = useOptionalGoogleDrive();
   const [selectedAlbumId, setSelectedAlbumId] = useState<string>(albums[0]?.id || '');
   const [editingAlbum, setEditingAlbum] = useState<Partial<AlbumRecord> | null>(null);
   const [deleteAlbumTarget, setDeleteAlbumTarget] = useState<AlbumRecord | null>(null);
@@ -105,6 +110,7 @@ export const AdminGalleryAlbums: React.FC<AdminGalleryAlbumsProps> = ({
   const [uploading, setUploading] = useState(false);
   const [uploadPaused, setUploadPaused] = useState(false);
   const [uploadQueue, setUploadQueue] = useState<UploadQueueItem[]>([]);
+  const [storageUnavailable, setStorageUnavailable] = useState(false);
   const [selectedPhotoIds, setSelectedPhotoIds] = useState<string[]>([]);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [aiOrganizerOpen, setAiOrganizerOpen] = useState(false);
@@ -115,6 +121,7 @@ export const AdminGalleryAlbums: React.FC<AdminGalleryAlbumsProps> = ({
   const [dragOverPhotoIdx, setDragOverPhotoIdx] = useState<number | null>(null);
   const pausedRef = useRef(false);
   const canceledRef = useRef(false);
+  const bucketTrippedRef = useRef(false);
 
   const activeAlbum = useMemo(
     () => albums.find((a) => a.id === selectedAlbumId) || albums[0] || null,
@@ -247,12 +254,20 @@ export const AdminGalleryAlbums: React.FC<AdminGalleryAlbumsProps> = ({
     }
   };
 
-  const executeQueueUpload = async (items: UploadQueueItem[], targetAlbum: AlbumRecord) => {
+  const executeQueueUpload = async (
+    items: UploadQueueItem[],
+    targetAlbum: AlbumRecord,
+    opts?: { preferDriveFallback?: boolean },
+  ) => {
     if (items.length === 0) return;
     pausedRef.current = false;
     canceledRef.current = false;
+    bucketTrippedRef.current = false;
+    setStorageUnavailable(false);
     setUploadPaused(false);
     setUploading(true);
+
+    let driveUploadedCount = 0;
 
     const targetIds = new Set(items.map((i) => i.id));
     setUploadQueue((prev) =>
@@ -266,6 +281,9 @@ export const AdminGalleryAlbums: React.FC<AdminGalleryAlbumsProps> = ({
       isPaused: () => pausedRef.current,
       isCanceled: () => canceledRef.current,
       worker: async (item) => {
+        if (bucketTrippedRef.current) {
+          throw new Error('Paused: Connect Google Drive (Free · 15 GB) to continue uploading.');
+        }
         setUploadQueue((prev) =>
           prev.map((q) => (q.id === item.id ? { ...q, status: 'uploading', progress: 2, error: undefined } : q)),
         );
@@ -277,12 +295,16 @@ export const AdminGalleryAlbums: React.FC<AdminGalleryAlbumsProps> = ({
             visibility: targetAlbum.visibility,
             publicationStatus: targetAlbum.publicationStatus,
             sha256: item.sha256,
+            preferDriveFallback: opts?.preferDriveFallback,
             onProgress: (pct) => {
               setUploadQueue((prev) =>
                 prev.map((q) => (q.id === item.id ? { ...q, progress: pct } : q)),
               );
             },
           });
+          if (result.storageBackend === 'google_drive') {
+            driveUploadedCount += 1;
+          }
           setUploadQueue((prev) =>
             prev.map((q) =>
               q.id === item.id
@@ -291,6 +313,24 @@ export const AdminGalleryAlbums: React.FC<AdminGalleryAlbumsProps> = ({
             ),
           );
         } catch (err) {
+          if (isStorageOrDriveSetupError(err)) {
+            // Circuit-break immediately so a 91-photo queue stops instead of throwing 91 identical errors.
+            bucketTrippedRef.current = true;
+            canceledRef.current = true;
+            setStorageUnavailable(true);
+            setUploadQueue((prev) =>
+              prev.map((q) =>
+                q.id === item.id
+                  ? {
+                      ...q,
+                      status: 'error',
+                      error: 'Connect your free Google Drive (15 GB, no Firebase billing required) to upload.',
+                    }
+                  : q,
+              ),
+            );
+            throw err;
+          }
           const message = formatUserFacingError(err);
           setUploadQueue((prev) =>
             prev.map((q) => (q.id === item.id ? { ...q, status: 'error', error: message } : q)),
@@ -311,13 +351,16 @@ export const AdminGalleryAlbums: React.FC<AdminGalleryAlbumsProps> = ({
     }
 
     if (outcome.completed > 0) {
+      const backendNote = driveUploadedCount > 0 ? ' via Google Drive (Free)' : '';
       const parts = [
-        `Uploaded ${outcome.completed} of ${outcome.total} photograph${outcome.total === 1 ? '' : 's'}`,
+        `Uploaded ${outcome.completed} of ${outcome.total} photograph${outcome.total === 1 ? '' : 's'}${backendNote}`,
         outcome.failed > 0 ? `${outcome.failed} failed` : '',
         outcome.canceled > 0 ? `${outcome.canceled} canceled` : '',
       ].filter(Boolean);
       toast.success(`${parts.join(' · ')}.`);
       await onRefresh();
+    } else if (bucketTrippedRef.current) {
+      toast.error('Connect Google Drive (Free · 15 GB) to upload your queued photos with no billing required.');
     } else if (outcome.canceled > 0 && outcome.failed === 0) {
       toast.info('Upload queue canceled.');
     } else {
@@ -328,6 +371,21 @@ export const AdminGalleryAlbums: React.FC<AdminGalleryAlbumsProps> = ({
     canceledRef.current = false;
     setUploadPaused(false);
     setUploading(false);
+  };
+
+  const handleConnectDriveAndRetryQueue = async () => {
+    if (!activeAlbum || !drive || uploading) return;
+    const token = drive.connected && drive.accessToken
+      ? drive.accessToken
+      : await drive.connectDrive();
+    if (!token) {
+      toast.error('Google Drive connection cancelled or denied.');
+      return;
+    }
+    const pendingItems = uploadQueue.filter((q) => q.status === 'error' || q.status === 'canceled' || q.status === 'pending');
+    if (pendingItems.length > 0) {
+      await executeQueueUpload(pendingItems, activeAlbum, { preferDriveFallback: true });
+    }
   };
 
   const handleUploadFiles = async (fileList: FileList | File[]) => {
@@ -752,6 +810,22 @@ export const AdminGalleryAlbums: React.FC<AdminGalleryAlbumsProps> = ({
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {drive && !drive.connected && (
+                <button
+                  type="button"
+                  onClick={() => void drive.connectDrive()}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-emerald-500/45 bg-emerald-500/12 px-3 py-2 text-xs font-medium text-emerald-300 hover:bg-emerald-500/20 whitespace-nowrap"
+                >
+                  <FolderSync className="h-3.5 w-3.5" />
+                  Connect Drive (Free · 15 GB)
+                </button>
+              )}
+              {drive?.connected && (
+                <span className="inline-flex items-center gap-1.5 rounded-md border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-2 text-[11px] font-medium text-emerald-300 whitespace-nowrap">
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                  Drive Storage Active (Free)
+                </span>
+              )}
               <button
                 type="button"
                 disabled={uploading}
@@ -841,7 +915,10 @@ export const AdminGalleryAlbums: React.FC<AdminGalleryAlbumsProps> = ({
                   {!uploading && (
                     <button
                       type="button"
-                      onClick={() => setUploadQueue([])}
+                      onClick={() => {
+                        setUploadQueue([]);
+                        setStorageUnavailable(false);
+                      }}
                       className="text-[#93A0B4] hover:text-white"
                     >
                       Dismiss
@@ -849,6 +926,31 @@ export const AdminGalleryAlbums: React.FC<AdminGalleryAlbumsProps> = ({
                   )}
                 </div>
               </div>
+              {storageUnavailable && !uploading && (
+                <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-3.5 text-xs space-y-2.5">
+                  <div className="flex items-start gap-2 text-emerald-200">
+                    <FolderSync className="h-4 w-4 shrink-0 mt-0.5 text-emerald-300" />
+                    <div className="space-y-1">
+                      <p className="font-semibold">Use Free Google Drive Storage (15 GB · No Billing Required)</p>
+                      <p className="text-emerald-100/80 leading-relaxed">
+                        Firebase Storage requires paid billing, so RAMTi automatically hosts your uploads in your Google Drive for free. Queue paused after the first check so no files are lost—connect Google Drive below to upload everything now.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 pl-6">
+                    {drive && (
+                      <button
+                        type="button"
+                        onClick={() => void handleConnectDriveAndRetryQueue()}
+                        className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 hover:bg-emerald-500 px-3 py-1.5 text-[11px] font-medium text-white cursor-pointer"
+                      >
+                        <FolderSync className="h-3.5 w-3.5" />
+                        {drive.connected ? 'Upload All via Google Drive (Free)' : 'Connect Google Drive & Upload All'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
               <div className="space-y-2 max-h-52 overflow-y-auto">
                 {uploadQueue.map((item) => (
                   <div key={item.id} className="text-xs space-y-1">
