@@ -563,6 +563,7 @@ export interface ProjectApprovalRequestRecord {
 export interface AiRoutingSettingsRecord {
   id?: string;
   paidFallbackEnabled: boolean;
+  openRouterFallbackEnabled?: boolean;
   autoAttachConfidenceThreshold: number;
   cooldownSeconds: number;
   maxRetriesPerModel: number;

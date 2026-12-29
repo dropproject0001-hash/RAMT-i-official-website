@@ -32,6 +32,9 @@ service cloud.firestore {
     function isOptInt(data, key) {
       return !(key in data) || data[key] is int;
     }
+    function isOptBool(data, key) {
+      return !(key in data) || data[key] is bool;
+    }
     function isSlug(s) {
       return s is string && s.size() >= 1 && s.size() <= 140 && s.matches('^[a-z0-9\\-]+$');
     }
@@ -576,7 +579,7 @@ service cloud.firestore {
         && d.keys().hasOnly(['modelId', 'displayName', 'provider', 'tier', 'modalities', 'contextWindow', 'enabled', 'priority', 'availabilityStatus', 'cooldownUntilMs', 'successCount', 'failureCount', 'avgLatencyMs', 'lastSuccessAt', 'lastFailureAt', 'lastErrorCode', 'updatedBy', 'updatedAt'])
         && d.modelId is string && d.modelId.size() >= 1 && d.modelId.size() <= 120
         && d.displayName is string && d.displayName.size() >= 1 && d.displayName.size() <= 120
-        && d.provider == 'gemini'
+        && d.provider in ['gemini', 'openrouter']
         && d.tier in ['free', 'paid']
         && isOptStringList(d, 'modalities', 8)
         && isOptInt(d, 'contextWindow')
@@ -635,8 +638,9 @@ service cloud.firestore {
 
     function isValidAiRoutingSettings(d) {
       return d.keys().hasAll(['paidFallbackEnabled', 'autoAttachConfidenceThreshold', 'cooldownSeconds', 'maxRetriesPerModel', 'autoPublishVisualUpdates', 'updatedBy', 'updatedAt'])
-        && d.keys().hasOnly(['paidFallbackEnabled', 'autoAttachConfidenceThreshold', 'cooldownSeconds', 'maxRetriesPerModel', 'autoPublishVisualUpdates', 'updatedBy', 'updatedAt'])
+        && d.keys().hasOnly(['paidFallbackEnabled', 'openRouterFallbackEnabled', 'autoAttachConfidenceThreshold', 'cooldownSeconds', 'maxRetriesPerModel', 'autoPublishVisualUpdates', 'updatedBy', 'updatedAt'])
         && d.paidFallbackEnabled is bool
+        && isOptBool(d, 'openRouterFallbackEnabled')
         && d.autoAttachConfidenceThreshold is int && d.autoAttachConfidenceThreshold >= 50 && d.autoAttachConfidenceThreshold <= 100
         && d.cooldownSeconds is int && d.cooldownSeconds >= 10 && d.cooldownSeconds <= 3600
         && d.maxRetriesPerModel is int && d.maxRetriesPerModel >= 0 && d.maxRetriesPerModel <= 5

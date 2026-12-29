@@ -643,10 +643,11 @@
     },
     "AiRoutingSettings": {
       "title": "AiRoutingSettings",
-      "description": "Admin-only governance settings for Gemini free-tier routing, cooldown durations, confidence thresholds, and paid fallback lock.",
+      "description": "Admin-only governance settings for Gemini primary and OpenRouter fallback routing, cooldown durations, confidence thresholds, and paid fallback lock.",
       "type": "object",
       "properties": {
         "paidFallbackEnabled": { "type": "boolean" },
+        "openRouterFallbackEnabled": { "type": "boolean" },
         "autoAttachConfidenceThreshold": { "type": "integer" },
         "cooldownSeconds": { "type": "integer" },
         "maxRetriesPerModel": { "type": "integer" },

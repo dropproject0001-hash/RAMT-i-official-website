@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import { GoogleGenAI } from '@google/genai';
 
+export type AiProvider = 'gemini' | 'openrouter';
 export type AiModelTier = 'free' | 'paid';
 export type AiModality = 'text' | 'json' | 'image' | 'pdf' | 'audio' | 'tts';
 export type AiModelAvailability = 'active' | 'cooldown' | 'disabled' | 'quota_exhausted';
@@ -26,7 +27,7 @@ export interface AiModelRegistryEntry {
   modelId: string;
   docId: string;
   displayName: string;
-  provider: 'gemini';
+  provider: AiProvider;
   tier: AiModelTier;
   modalities: AiModality[];
   contextWindow: number;
@@ -45,6 +46,7 @@ export interface AiModelRegistryEntry {
 
 export interface AiRoutingSettings {
   paidFallbackEnabled: boolean;
+  openRouterFallbackEnabled: boolean;
   autoAttachConfidenceThreshold: number;
   cooldownSeconds: number;
   maxRetriesPerModel: number;
@@ -134,6 +136,7 @@ export interface AiErrorClassification {
   isTransientOutage: boolean;
   isModelNotFound: boolean;
   isPaidRequired: boolean;
+  isAuthError?: boolean;
   code: string;
   message: string;
 }
@@ -147,6 +150,13 @@ export function classifyAiError(err: unknown): AiErrorClassification {
   const lower = raw.toLowerCase();
   const status = (err as { status?: number; code?: number })?.status || (err as { code?: number })?.code;
 
+  const isAuthError =
+    status === 401 ||
+    status === 403 ||
+    lower.includes('invalid api key') ||
+    lower.includes('unauthorized') ||
+    lower.includes('user not found');
+
   const isQuotaOrRateLimit =
     status === 429 ||
     lower.includes('429') ||
@@ -156,6 +166,8 @@ export function classifyAiError(err: unknown): AiErrorClassification {
     lower.includes('too many requests');
 
   const isPaidRequired =
+    status === 402 ||
+    lower.includes('insufficient credits') ||
     lower.includes('billing') ||
     lower.includes('paid tier') ||
     lower.includes('upgrade to paid');
@@ -164,34 +176,41 @@ export function classifyAiError(err: unknown): AiErrorClassification {
     status === 404 ||
     lower.includes('404') ||
     lower.includes('not_found') ||
+    lower.includes('no endpoints found') ||
     lower.includes('not supported');
 
   const isTransientOutage =
     status === 500 ||
+    status === 502 ||
     status === 503 ||
     status === 504 ||
     lower.includes('503') ||
+    lower.includes('502') ||
     lower.includes('500') ||
     lower.includes('unavailable') ||
     lower.includes('deadline_exceeded') ||
     lower.includes('timeout') ||
+    lower.includes('aborted') ||
     lower.includes('overloaded');
 
-  const code = isQuotaOrRateLimit
-    ? 'RATE_LIMIT_429'
-    : isPaidRequired
-      ? 'PAID_TIER_REQUIRED'
-      : isModelNotFound
-        ? 'MODEL_UNAVAILABLE_404'
-        : isTransientOutage
-          ? 'SERVICE_UNAVAILABLE_503'
-          : 'AI_EXECUTION_ERROR';
+  const code = isAuthError
+    ? 'AUTH_INVALID_KEY'
+    : isQuotaOrRateLimit
+      ? 'RATE_LIMIT_429'
+      : isPaidRequired
+        ? 'PAID_TIER_REQUIRED'
+        : isModelNotFound
+          ? 'MODEL_UNAVAILABLE_404'
+          : isTransientOutage
+            ? 'SERVICE_UNAVAILABLE_503'
+            : 'AI_EXECUTION_ERROR';
 
   return {
     isQuotaOrRateLimit,
     isTransientOutage,
     isModelNotFound,
     isPaidRequired,
+    isAuthError,
     code,
     message: raw.slice(0, 360),
   };
@@ -345,8 +364,108 @@ export const DEFAULT_GEMINI_REGISTRY: AiModelRegistryEntry[] = [
   },
 ];
 
+// Default OpenRouter Free Vision-capable models + automatic free meta-router fallback chain.
+export const DEFAULT_OPENROUTER_REGISTRY: AiModelRegistryEntry[] = [
+  {
+    modelId: 'nvidia/nemotron-3.5-super-vl:free',
+    docId: sanitizeModelDocId('nvidia/nemotron-3.5-super-vl:free'),
+    displayName: 'Nemotron 3.5 Super VL (Free Vision)',
+    provider: 'openrouter',
+    tier: 'free',
+    modalities: ['text', 'json', 'image'],
+    contextWindow: 1_000_000,
+    enabled: true,
+    priority: 10,
+    availabilityStatus: 'active',
+    cooldownUntilMs: 0,
+    successCount: 0,
+    failureCount: 0,
+    avgLatencyMs: 0,
+    lastSuccessAt: '',
+    lastFailureAt: '',
+    lastErrorCode: '',
+  },
+  {
+    modelId: 'google/gemma-4-31b-it:free',
+    docId: sanitizeModelDocId('google/gemma-4-31b-it:free'),
+    displayName: 'Gemma 4 31B IT (Free Vision)',
+    provider: 'openrouter',
+    tier: 'free',
+    modalities: ['text', 'json', 'image'],
+    contextWindow: 262_144,
+    enabled: true,
+    priority: 11,
+    availabilityStatus: 'active',
+    cooldownUntilMs: 0,
+    successCount: 0,
+    failureCount: 0,
+    avgLatencyMs: 0,
+    lastSuccessAt: '',
+    lastFailureAt: '',
+    lastErrorCode: '',
+  },
+  {
+    modelId: 'google/gemma-4-26b-a4b-it:free',
+    docId: sanitizeModelDocId('google/gemma-4-26b-a4b-it:free'),
+    displayName: 'Gemma 4 26B A4B IT (Free Vision)',
+    provider: 'openrouter',
+    tier: 'free',
+    modalities: ['text', 'json', 'image'],
+    contextWindow: 262_144,
+    enabled: true,
+    priority: 12,
+    availabilityStatus: 'active',
+    cooldownUntilMs: 0,
+    successCount: 0,
+    failureCount: 0,
+    avgLatencyMs: 0,
+    lastSuccessAt: '',
+    lastFailureAt: '',
+    lastErrorCode: '',
+  },
+  {
+    modelId: 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free',
+    docId: sanitizeModelDocId('nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free'),
+    displayName: 'Nemotron 3 Nano Omni 30B (Free Vision)',
+    provider: 'openrouter',
+    tier: 'free',
+    modalities: ['text', 'json', 'image'],
+    contextWindow: 256_000,
+    enabled: true,
+    priority: 13,
+    availabilityStatus: 'active',
+    cooldownUntilMs: 0,
+    successCount: 0,
+    failureCount: 0,
+    avgLatencyMs: 0,
+    lastSuccessAt: '',
+    lastFailureAt: '',
+    lastErrorCode: '',
+  },
+  {
+    modelId: 'openrouter/free',
+    docId: sanitizeModelDocId('openrouter/free'),
+    displayName: 'OpenRouter Free Auto-Router',
+    provider: 'openrouter',
+    tier: 'free',
+    modalities: ['text', 'json', 'image'],
+    contextWindow: 262_144,
+    enabled: true,
+    priority: 14,
+    availabilityStatus: 'active',
+    cooldownUntilMs: 0,
+    successCount: 0,
+    failureCount: 0,
+    avgLatencyMs: 0,
+    lastSuccessAt: '',
+    lastFailureAt: '',
+    lastErrorCode: '',
+  },
+];
+
 export const DEFAULT_AI_ROUTING_SETTINGS: AiRoutingSettings = {
   paidFallbackEnabled: false,
+  openRouterFallbackEnabled: true,
   autoAttachConfidenceThreshold: 80,
   cooldownSeconds: 90,
   maxRetriesPerModel: 1,
@@ -428,23 +547,310 @@ export function createLiveGeminiAdapter(apiKey?: string): GeminiClientAdapter | 
   };
 }
 
+export interface DiscoveredOpenRouterModel {
+  id: string;
+  name: string;
+  contextWindow: number;
+  isFree: boolean;
+  supportsImage: boolean;
+}
+
+export interface OpenRouterClientAdapter {
+  callInteraction: GeminiClientAdapter['callInteraction'];
+  listAvailableModels?: () => Promise<DiscoveredOpenRouterModel[]>;
+}
+
+const OPENROUTER_CHAT_URL = 'https://openrouter.ai/api/v1/chat/completions';
+const OPENROUTER_MODELS_URL = 'https://openrouter.ai/api/v1/models';
+
+type OpenRouterContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string } };
+
+interface OpenRouterMessage {
+  role: 'system' | 'user';
+  content: string | OpenRouterContentPart[];
+}
+
+export function buildOpenRouterMessages(input: unknown, systemInstruction?: string): OpenRouterMessage[] {
+  const messages: OpenRouterMessage[] = [];
+  const sys = (systemInstruction || '').trim();
+  if (sys) {
+    messages.push({ role: 'system', content: sys });
+  }
+
+  if (typeof input === 'string') {
+    messages.push({ role: 'user', content: input });
+    return messages;
+  }
+
+  if (Array.isArray(input)) {
+    const parts: OpenRouterContentPart[] = [];
+    for (const block of input) {
+      if (!block || typeof block !== 'object') continue;
+      const b = block as { type?: string; text?: string; mime_type?: string; data?: string };
+      if (b.type === 'text' && typeof b.text === 'string') {
+        parts.push({ type: 'text', text: b.text });
+      } else if (b.type === 'image' && typeof b.data === 'string' && b.data.length > 0) {
+        const mime =
+          b.mime_type === 'image/png' || b.mime_type === 'image/webp' || b.mime_type === 'image/jpeg'
+            ? b.mime_type
+            : 'image/jpeg';
+        parts.push({
+          type: 'image_url',
+          image_url: { url: `data:${mime};base64,${b.data}` },
+        });
+      }
+    }
+    if (parts.length === 0) {
+      messages.push({ role: 'user', content: JSON.stringify(input) });
+    } else if (parts.every((p) => p.type === 'text')) {
+      messages.push({
+        role: 'user',
+        content: parts.map((p) => (p.type === 'text' ? p.text : '')).join('\n\n'),
+      });
+    } else {
+      messages.push({ role: 'user', content: parts });
+    }
+    return messages;
+  }
+
+  messages.push({ role: 'user', content: JSON.stringify(input ?? '') });
+  return messages;
+}
+
+function getSafeOpenRouterReferer(): string | undefined {
+  const raw = (process.env.APP_URL || '').trim();
+  if (!raw || raw === 'MY_APP_URL') return undefined;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.origin;
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+function extractOpenRouterText(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => {
+        if (typeof part === 'string') return part;
+        if (part && typeof part === 'object' && 'text' in part && typeof (part as { text?: unknown }).text === 'string') {
+          return (part as { text: string }).text;
+        }
+        return '';
+      })
+      .join('')
+      .trim();
+  }
+  return '';
+}
+
+function isFreeOpenRouterPricing(pricing?: { prompt?: string | number; completion?: string | number }): boolean {
+  if (!pricing) return false;
+  const p = Number(pricing.prompt);
+  const c = Number(pricing.completion);
+  return Number.isFinite(p) && Number.isFinite(c) && p === 0 && c === 0;
+}
+
+export function createLiveOpenRouterAdapter(
+  apiKey?: string,
+  fetchFn: typeof fetch = fetch,
+): OpenRouterClientAdapter | null {
+  const key = (apiKey || process.env.OPENROUTER_API_KEY || '').trim();
+  if (!key || key === 'MY_OPENROUTER_API_KEY') return null;
+
+  const referer = getSafeOpenRouterReferer();
+
+  const buildHeaders = (withAuth: boolean): Record<string, string> => ({
+    ...(withAuth ? { Authorization: `Bearer ${key}` } : {}),
+    'Content-Type': 'application/json',
+    ...(referer ? { 'HTTP-Referer': referer } : {}),
+    'X-Title': 'RAMTi Innovation Hub',
+  });
+
+  async function postCompletion(bodyPayload: Record<string, unknown>) {
+    const resp = await fetchFn(OPENROUTER_CHAT_URL, {
+      method: 'POST',
+      headers: buildHeaders(true),
+      body: JSON.stringify(bodyPayload),
+      signal: AbortSignal.timeout(45_000),
+    });
+
+    const json = (await resp.json().catch(() => ({}))) as {
+      error?: { message?: string; code?: number };
+      choices?: Array<{ message?: { content?: unknown } }>;
+      usage?: { prompt_tokens?: number; completion_tokens?: number };
+    };
+
+    if (!resp.ok) {
+      const msg = (json?.error?.message || `OpenRouter HTTP ${resp.status}`).replaceAll(key, '[REDACTED]');
+      const err = new Error(msg) as Error & { status?: number };
+      err.status = resp.status;
+      throw err;
+    }
+
+    const outputText = extractOpenRouterText(json?.choices?.[0]?.message?.content);
+    if (!outputText) {
+      const err = new Error('OpenRouter returned an empty response body.') as Error & { status?: number };
+      err.status = 502;
+      throw err;
+    }
+
+    return {
+      outputText,
+      promptTokens: Number(json?.usage?.prompt_tokens || 0),
+      outputTokens: Number(json?.usage?.completion_tokens || 0),
+    };
+  }
+
+  return {
+    async callInteraction(params) {
+      const wantsJson = params.responseFormat?.mime_type === 'application/json';
+      const schemaObj =
+        wantsJson && params.responseFormat?.schema && typeof params.responseFormat.schema === 'object'
+          ? (params.responseFormat.schema as Record<string, unknown>)
+          : undefined;
+
+      const sysWithJsonGuard = wantsJson
+        ? [
+            params.systemInstruction || '',
+            'OUTPUT REQUIREMENT: Respond with valid JSON only (no markdown fences, no prose outside the JSON object).',
+          ]
+            .filter(Boolean)
+            .join('\n\n')
+        : params.systemInstruction;
+
+      const messages = buildOpenRouterMessages(params.input, sysWithJsonGuard);
+      const baseBody: Record<string, unknown> = {
+        model: params.model,
+        messages,
+      };
+
+      if (!wantsJson) {
+        return postCompletion(baseBody);
+      }
+
+      // Try strict/lenient json_schema first when schema is provided; gracefully degrade to json_object or plain JSON prompt.
+      const formatCandidates: Array<Record<string, unknown> | null> = schemaObj
+        ? [
+            {
+              type: 'json_schema',
+              json_schema: {
+                name: 'ramti_response',
+                strict: false,
+                schema: schemaObj,
+              },
+            },
+            { type: 'json_object' },
+            null,
+          ]
+        : [{ type: 'json_object' }, null];
+
+      let lastErr: unknown;
+      for (const fmt of formatCandidates) {
+        try {
+          return await postCompletion({
+            ...baseBody,
+            ...(fmt ? { response_format: fmt } : {}),
+          });
+        } catch (err) {
+          lastErr = err;
+          const status = (err as { status?: number })?.status;
+          const lower = (err instanceof Error ? err.message : String(err)).toLowerCase();
+          const isSchemaUnsupported =
+            status === 400 &&
+            (lower.includes('response_format') ||
+              lower.includes('json_schema') ||
+              lower.includes('json_object') ||
+              lower.includes('structured') ||
+              lower.includes('schema') ||
+              lower.includes('not supported'));
+          if (!isSchemaUnsupported || fmt === null) {
+            throw err;
+          }
+        }
+      }
+      throw lastErr;
+    },
+
+    async listAvailableModels() {
+      const results: DiscoveredOpenRouterModel[] = [];
+      try {
+        const resp = await fetchFn(OPENROUTER_MODELS_URL, {
+          method: 'GET',
+          headers: buildHeaders(false),
+          signal: AbortSignal.timeout(12_000),
+        });
+        if (!resp.ok) return results;
+        const json = (await resp.json().catch(() => ({}))) as {
+          data?: Array<{
+            id?: string;
+            name?: string;
+            context_length?: number;
+            pricing?: { prompt?: string | number; completion?: string | number };
+            architecture?: { input_modalities?: string[]; modality?: string };
+          }>;
+        };
+        for (const m of Array.isArray(json.data) ? json.data : []) {
+          const id = typeof m?.id === 'string' ? m.id.trim() : '';
+          if (!id) continue;
+          const isFree = isFreeOpenRouterPricing(m.pricing);
+          const inputMods = Array.isArray(m.architecture?.input_modalities)
+            ? m.architecture.input_modalities.map((x) => String(x).toLowerCase())
+            : [];
+          const modalityStr = String(m.architecture?.modality || '').toLowerCase();
+          const supportsImage = inputMods.includes('image') || modalityStr.includes('image->');
+          results.push({
+            id,
+            name: typeof m.name === 'string' && m.name.trim() ? m.name.trim().slice(0, 120) : id,
+            contextWindow:
+              typeof m.context_length === 'number' && Number.isFinite(m.context_length) && m.context_length > 0
+                ? Math.round(m.context_length)
+                : 128_000,
+            isFree,
+            supportsImage,
+          });
+        }
+      } catch {
+        // Non-fatal discovery fallback to default OpenRouter roster
+      }
+      return results;
+    },
+  };
+}
+
 export class GeminiModelRouter {
   private models = new Map<string, AiModelRegistryEntry>();
   private settings: AiRoutingSettings = { ...DEFAULT_AI_ROUTING_SETTINGS };
   private logs: AiRoutingLogEntry[] = [];
   private queue: AiProcessingQueueJob[] = [];
   private adapterFactory: () => GeminiClientAdapter | null;
+  private openRouterAdapterFactory: () => OpenRouterClientAdapter | null;
   private nowFn: () => number;
 
   constructor(
     adapterFactory: () => GeminiClientAdapter | null = () => createLiveGeminiAdapter(),
     nowFn: () => number = () => Date.now(),
+    openRouterAdapterFactory: () => OpenRouterClientAdapter | null = () => createLiveOpenRouterAdapter(),
   ) {
     this.adapterFactory = adapterFactory;
     this.nowFn = nowFn;
-    for (const entry of DEFAULT_GEMINI_REGISTRY) {
+    this.openRouterAdapterFactory = openRouterAdapterFactory;
+    for (const entry of [...DEFAULT_GEMINI_REGISTRY, ...DEFAULT_OPENROUTER_REGISTRY]) {
       this.models.set(entry.modelId, { ...entry, modalities: [...entry.modalities] });
     }
+  }
+
+  public getProvidersConfigured(): { gemini: boolean; openrouter: boolean } {
+    return {
+      gemini: Boolean(this.adapterFactory()),
+      openrouter: Boolean(this.openRouterAdapterFactory()),
+    };
   }
 
   public getSettings(): AiRoutingSettings {
@@ -470,6 +876,10 @@ export class GeminiModelRouter {
         typeof patch.paidFallbackEnabled === 'boolean'
           ? patch.paidFallbackEnabled
           : this.settings.paidFallbackEnabled,
+      openRouterFallbackEnabled:
+        typeof patch.openRouterFallbackEnabled === 'boolean'
+          ? patch.openRouterFallbackEnabled
+          : this.settings.openRouterFallbackEnabled,
       autoAttachConfidenceThreshold: nextThreshold,
       cooldownSeconds: nextCooldown,
       maxRetriesPerModel: nextRetries,
@@ -527,70 +937,126 @@ export class GeminiModelRouter {
     return { ...entry, modalities: [...entry.modalities] };
   }
 
-  public async discoverModels(): Promise<{ discoveredCount: number; models: AiModelRegistryEntry[] }> {
+  public async discoverModels(): Promise<{
+    discoveredCount: number;
+    geminiDiscoveredCount: number;
+    openRouterDiscoveredCount: number;
+    models: AiModelRegistryEntry[];
+  }> {
+    let geminiDiscoveredCount = 0;
+    let openRouterDiscoveredCount = 0;
+
     const adapter = this.adapterFactory();
-    if (!adapter?.listAvailableModelIds) {
-      return { discoveredCount: 0, models: this.listModels() };
-    }
-    const ids = await adapter.listAvailableModelIds();
-    let discoveredCount = 0;
-    let maxFreePrio = Math.max(
-      4,
-      ...Array.from(this.models.values())
-        .filter((m) => m.tier === 'free')
-        .map((m) => m.priority),
-    );
+    if (adapter?.listAvailableModelIds) {
+      const ids = await adapter.listAvailableModelIds();
+      let maxFreePrio = Math.max(
+        4,
+        ...Array.from(this.models.values())
+          .filter((m) => m.provider === 'gemini' && m.tier === 'free')
+          .map((m) => m.priority),
+      );
 
-    for (const rawId of ids) {
-      const id = rawId.trim();
-      if (!id || PROHIBITED_MODEL_IDS.has(id)) continue;
-      if (this.models.has(id)) continue;
-      if (!id.startsWith('gemini-')) continue;
+      for (const rawId of ids) {
+        const id = rawId.trim();
+        if (!id || PROHIBITED_MODEL_IDS.has(id)) continue;
+        if (this.models.has(id)) continue;
+        if (!id.startsWith('gemini-')) continue;
 
-      const lower = id.toLowerCase();
-      // Never auto-classify heavy/paid models as free; only explicit flash-lite / flash / helium / hydrogen variants
-      const looksPaidOnly =
-        lower.includes('carbon') ||
-        lower.includes('neon') ||
-        lower.includes('argon') ||
-        lower.includes('pro') ||
-        lower.includes('image') ||
-        lower.includes('omni') ||
-        lower.includes('live') ||
-        lower.includes('deep-research');
-      const isFreeCandidate =
-        !looksPaidOnly &&
-        (lower.includes('flash-lite') || lower.includes('helium') || lower.includes('hydrogen') || lower.includes('flash'));
+        const lower = id.toLowerCase();
+        // Never auto-classify heavy/paid models as free; only explicit flash-lite / flash / helium / hydrogen variants
+        const looksPaidOnly =
+          lower.includes('carbon') ||
+          lower.includes('neon') ||
+          lower.includes('argon') ||
+          lower.includes('pro') ||
+          lower.includes('image') ||
+          lower.includes('omni') ||
+          lower.includes('live') ||
+          lower.includes('deep-research');
+        const isFreeCandidate =
+          !looksPaidOnly &&
+          (lower.includes('flash-lite') || lower.includes('helium') || lower.includes('hydrogen') || lower.includes('flash'));
 
-      const modalities: AiModality[] = lower.includes('tts')
-        ? ['tts', 'audio']
-        : ['text', 'json', 'image', 'pdf'];
+        const modalities: AiModality[] = lower.includes('tts')
+          ? ['tts', 'audio']
+          : ['text', 'json', 'image', 'pdf'];
 
-      maxFreePrio += 1;
-      this.models.set(id, {
-        modelId: id,
-        docId: sanitizeModelDocId(id),
-        displayName: id,
-        provider: 'gemini',
-        tier: isFreeCandidate ? 'free' : 'paid',
-        modalities,
-        contextWindow: 1_000_000,
-        enabled: isFreeCandidate,
-        priority: isFreeCandidate ? maxFreePrio : 50 + discoveredCount,
-        availabilityStatus: isFreeCandidate ? 'active' : 'disabled',
-        cooldownUntilMs: 0,
-        successCount: 0,
-        failureCount: 0,
-        avgLatencyMs: 0,
-        lastSuccessAt: '',
-        lastFailureAt: '',
-        lastErrorCode: '',
-        discoveredFromApi: true,
-      });
-      discoveredCount += 1;
+        maxFreePrio += 1;
+        this.models.set(id, {
+          modelId: id,
+          docId: sanitizeModelDocId(id),
+          displayName: id,
+          provider: 'gemini',
+          tier: isFreeCandidate ? 'free' : 'paid',
+          modalities,
+          contextWindow: 1_000_000,
+          enabled: isFreeCandidate,
+          priority: isFreeCandidate ? Math.min(9, maxFreePrio) : 50 + geminiDiscoveredCount,
+          availabilityStatus: isFreeCandidate ? 'active' : 'disabled',
+          cooldownUntilMs: 0,
+          successCount: 0,
+          failureCount: 0,
+          avgLatencyMs: 0,
+          lastSuccessAt: '',
+          lastFailureAt: '',
+          lastErrorCode: '',
+          discoveredFromApi: true,
+        });
+        geminiDiscoveredCount += 1;
+      }
     }
 
-    return { discoveredCount, models: this.listModels() };
+    const openRouterAdapter = this.openRouterAdapterFactory();
+    if (openRouterAdapter?.listAvailableModels) {
+      const orModels = await openRouterAdapter.listAvailableModels();
+      // Strictly keep ONLY zero-cost free models from discovery, prioritizing vision-capable models first.
+      const freeModels = orModels
+        .filter((m) => m.isFree)
+        .sort((a, b) => Number(b.supportsImage) - Number(a.supportsImage) || b.contextWindow - a.contextWindow);
+
+      let maxOrPrio = Math.max(
+        14,
+        ...Array.from(this.models.values())
+          .filter((m) => m.provider === 'openrouter' && m.tier === 'free')
+          .map((m) => m.priority),
+      );
+
+      for (const m of freeModels) {
+        if (openRouterDiscoveredCount >= 20) break;
+        if (this.models.has(m.id)) continue;
+
+        const modalities: AiModality[] = m.supportsImage ? ['text', 'json', 'image'] : ['text', 'json'];
+        maxOrPrio += 1;
+        this.models.set(m.id, {
+          modelId: m.id,
+          docId: sanitizeModelDocId(m.id),
+          displayName: m.name,
+          provider: 'openrouter',
+          tier: 'free',
+          modalities,
+          contextWindow: m.contextWindow,
+          enabled: true,
+          priority: maxOrPrio,
+          availabilityStatus: 'active',
+          cooldownUntilMs: 0,
+          successCount: 0,
+          failureCount: 0,
+          avgLatencyMs: 0,
+          lastSuccessAt: '',
+          lastFailureAt: '',
+          lastErrorCode: '',
+          discoveredFromApi: true,
+        });
+        openRouterDiscoveredCount += 1;
+      }
+    }
+
+    return {
+      discoveredCount: geminiDiscoveredCount + openRouterDiscoveredCount,
+      geminiDiscoveredCount,
+      openRouterDiscoveredCount,
+      models: this.listModels(),
+    };
   }
 
   public getLogs(limitCount = 120): AiRoutingLogEntry[] {
@@ -647,22 +1113,35 @@ export class GeminiModelRouter {
     return { ...job };
   }
 
-  public selectCandidateModels(requiredModalities: AiModality[]): AiModelRegistryEntry[] {
+  public selectCandidateModels(
+    requiredModalities: AiModality[],
+    availableProviders?: { gemini: boolean; openrouter: boolean },
+  ): AiModelRegistryEntry[] {
     this.refreshRecoveredCooldowns();
     const now = this.nowFn();
     const allowPaid = this.settings.paidFallbackEnabled === true;
+    const allowOpenRouter = this.settings.openRouterFallbackEnabled !== false;
 
     const candidates = Array.from(this.models.values()).filter((m) => {
       if (!m.enabled) return false;
+      if (m.provider === 'openrouter' && !allowOpenRouter) return false;
+      if (availableProviders) {
+        if (m.provider === 'gemini' && !availableProviders.gemini) return false;
+        if (m.provider === 'openrouter' && !availableProviders.openrouter) return false;
+      }
       if (m.tier === 'paid' && !allowPaid) return false;
       if (m.cooldownUntilMs > now) return false;
       if (PROHIBITED_MODEL_IDS.has(m.modelId)) return false;
       return requiredModalities.every((mod) => m.modalities.includes(mod));
     });
 
-    // Free-tier ALWAYS ordered strictly ahead of paid-tier even when paidFallbackEnabled is toggled ON
+    // Ordering:
+    // 1. Free-tier ALWAYS strictly ahead of Paid-tier even when paidFallbackEnabled is ON
+    // 2. Within same tier, Gemini primary strictly ahead of OpenRouter fallback
+    // 3. Priority ascending, then error rate & latency
     candidates.sort((a, b) => {
       if (a.tier !== b.tier) return a.tier === 'free' ? -1 : 1;
+      if (a.provider !== b.provider) return a.provider === 'gemini' ? -1 : 1;
       if (a.priority !== b.priority) return a.priority - b.priority;
       const errRateA = a.failureCount / Math.max(1, a.successCount + a.failureCount);
       const errRateB = b.failureCount / Math.max(1, b.successCount + b.failureCount);
@@ -692,10 +1171,19 @@ export class GeminiModelRouter {
 
   public async executeInteraction(req: RouterInteractionRequest): Promise<RouterExecutionResult> {
     const taskId = `task-${this.nowFn().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
-    const adapter = this.adapterFactory();
+    const geminiAdapter = this.adapterFactory();
+    const openRouterAdapter = this.settings.openRouterFallbackEnabled ? this.openRouterAdapterFactory() : null;
     const fallbackChain: string[] = [];
 
-    if (!adapter) {
+    const requiresGeminiOnly = req.requiredModalities.includes('tts') || req.requiredModalities.includes('audio');
+    const usableOpenRouter = requiresGeminiOnly ? null : openRouterAdapter;
+
+    if (!geminiAdapter && !usableOpenRouter) {
+      const missingReason = requiresGeminiOnly
+        ? 'GEMINI_API_KEY is required for audio/TTS generation and is not configured on the server.'
+        : this.settings.openRouterFallbackEnabled
+          ? 'Neither GEMINI_API_KEY nor OPENROUTER_API_KEY is configured on the server.'
+          : 'GEMINI_API_KEY is not configured and OpenRouter fallback is disabled.';
       const queueJob = req.queueOnExhaustion
         ? this.enqueueJob({
             taskType: req.taskType,
@@ -703,7 +1191,7 @@ export class GeminiModelRouter {
             fileId: req.fileId,
             payload: req.queuePayload || {},
             createdBy: req.actorUid,
-            lastError: 'AI provider credentials unavailable on server.',
+            lastError: missingReason,
           })
         : undefined;
       const logEntry: AiRoutingLogEntry = {
@@ -712,7 +1200,7 @@ export class GeminiModelRouter {
         taskType: req.taskType,
         provider: 'gemini',
         modelId: 'none',
-        selectionReason: 'GEMINI_API_KEY missing on server; deferred safely without paid calls.',
+        selectionReason: missingReason.slice(0, 290),
         fallbackChain,
         retryCount: 0,
         latencyMs: 0,
@@ -720,7 +1208,7 @@ export class GeminiModelRouter {
         outputTokens: 0,
         outcome: queueJob ? 'queued' : 'failed',
         errorCode: 'AI_KEY_UNCONFIGURED',
-        errorMessage: 'GEMINI_API_KEY is not configured on the server.',
+        errorMessage: missingReason.slice(0, 360),
         actorUid: req.actorUid,
         createdAt: new Date(this.nowFn()).toISOString(),
       };
@@ -729,14 +1217,17 @@ export class GeminiModelRouter {
         ok: false,
         queued: true,
         code: 'AI_UNAVAILABLE',
-        message: 'AI processing is unavailable because GEMINI_API_KEY is not configured on the server.',
+        message: missingReason,
         fallbackChain,
         queueJob,
         logEntry,
       };
     }
 
-    const candidates = this.selectCandidateModels(req.requiredModalities);
+    const candidates = this.selectCandidateModels(req.requiredModalities, {
+      gemini: Boolean(geminiAdapter),
+      openrouter: Boolean(usableOpenRouter),
+    });
     let totalRetries = 0;
     let lastErrorClass: AiErrorClassification = {
       isQuotaOrRateLimit: true,
@@ -744,11 +1235,18 @@ export class GeminiModelRouter {
       isModelNotFound: false,
       isPaidRequired: false,
       code: 'ALL_FREE_MODELS_COOLDOWN',
-      message: 'All eligible Gemini Free-Tier models are currently in cooldown.',
+      message: 'All eligible Gemini and OpenRouter free-tier models are currently in cooldown or unavailable.',
     };
+
+    if (!geminiAdapter && usableOpenRouter) {
+      fallbackChain.push('gemini:KEY_UNCONFIGURED');
+    }
 
     for (let idx = 0; idx < candidates.length; idx += 1) {
       const candidate = candidates[idx];
+      const activeAdapter = candidate.provider === 'openrouter' ? usableOpenRouter : geminiAdapter;
+      if (!activeAdapter) continue;
+
       const maxAttemptsForModel = 1 + this.settings.maxRetriesPerModel;
       let modelSucceeded = false;
 
@@ -756,7 +1254,7 @@ export class GeminiModelRouter {
         if (attempt > 0) totalRetries += 1;
         const started = this.nowFn();
         try {
-          const resp = await adapter.callInteraction({
+          const resp = await activeAdapter.callInteraction({
             model: candidate.modelId,
             input: req.input,
             systemInstruction: req.systemInstruction,
@@ -778,9 +1276,9 @@ export class GeminiModelRouter {
           }
 
           const selectionReason =
-            idx === 0
-              ? `Primary eligible ${candidate.tier}-tier model (${candidate.modelId}) for ${req.taskType}`
-              : `Auto-routed fallback (${candidate.tier}-tier: ${candidate.modelId}) after ${fallbackChain.join(' -> ')}`;
+            fallbackChain.length === 0
+              ? `Primary eligible ${candidate.provider} ${candidate.tier}-tier model (${candidate.modelId}) for ${req.taskType}`
+              : `Auto-routed ${candidate.provider} fallback (${candidate.tier}-tier: ${candidate.modelId}) after ${fallbackChain.join(' -> ')}`;
 
           const logEntry: AiRoutingLogEntry = {
             id: `rlog-${crypto.randomBytes(5).toString('hex')}`,
@@ -789,7 +1287,7 @@ export class GeminiModelRouter {
             provider: candidate.provider,
             modelId: candidate.modelId,
             selectionReason: selectionReason.slice(0, 290),
-            fallbackChain: [...fallbackChain],
+            fallbackChain: fallbackChain.slice(-8),
             retryCount: totalRetries,
             latencyMs,
             promptTokens: resp.promptTokens || 0,
@@ -817,6 +1315,13 @@ export class GeminiModelRouter {
           };
         } catch (err) {
           lastErrorClass = classifyAiError(err);
+
+          // Auth errors (401/403) immediately cool down the model/key without retrying
+          if (lastErrorClass.isAuthError) {
+            this.markCooldown(candidate.modelId, lastErrorClass.code, 300);
+            fallbackChain.push(`${candidate.modelId}:${lastErrorClass.code}`);
+            break;
+          }
 
           // Paid-required errors immediately block a misclassified paid model when paidFallbackEnabled is false
           if (lastErrorClass.isPaidRequired && !this.settings.paidFallbackEnabled) {
@@ -866,16 +1371,17 @@ export class GeminiModelRouter {
         })
       : undefined;
 
+    const lastCandidate = candidates[candidates.length - 1];
     const exhaustedLog: AiRoutingLogEntry = {
       id: `rlog-${crypto.randomBytes(5).toString('hex')}`,
       taskId,
       taskType: req.taskType,
-      provider: 'gemini',
-      modelId: candidates[candidates.length - 1]?.modelId || 'none_available',
+      provider: lastCandidate?.provider || (usableOpenRouter ? 'openrouter' : 'gemini'),
+      modelId: lastCandidate?.modelId || 'none_available',
       selectionReason: this.settings.paidFallbackEnabled
-        ? 'All enabled models unavailable; task deferred.'
-        : 'All eligible Gemini Free-Tier models exhausted/cooldown; Paid Fallback OFF -> task queued cleanly.',
-      fallbackChain,
+        ? 'All enabled Gemini and OpenRouter models unavailable; task deferred.'
+        : 'All eligible free-tier Gemini and OpenRouter models exhausted/cooldown; Paid Fallback OFF -> task queued cleanly.',
+      fallbackChain: fallbackChain.slice(-8),
       retryCount: totalRetries,
       latencyMs: 0,
       promptTokens: 0,
@@ -893,8 +1399,8 @@ export class GeminiModelRouter {
       queued: true,
       code: lastErrorClass.isQuotaOrRateLimit ? 'FREE_TIER_EXHAUSTED' : 'ALL_FREE_MODELS_COOLDOWN',
       message: queueJob
-        ? 'Gemini Free-Tier capacity is temporarily saturated. Your files are saved safely and AI classification was queued for free-tier recovery (Paid Fallback OFF).'
-        : 'Gemini Free-Tier models are temporarily busy or cooling down. Paid fallback is disabled.',
+        ? 'Free-tier capacity across Gemini and OpenRouter is temporarily saturated. Your files are saved safely and AI classification was queued for recovery (Paid Fallback OFF).'
+        : 'Free-tier AI models (Gemini & OpenRouter) are temporarily busy or cooling down. Paid fallback is disabled.',
       fallbackChain,
       queueJob,
       logEntry: exhaustedLog,
@@ -953,6 +1459,7 @@ export interface FileClassificationOutput {
   isBinaryProtected: boolean;
   visualAlbumEligible: boolean;
   aiRoutedModelId: string;
+  aiRoutedProvider?: AiProvider | 'queued' | 'deterministic';
   aiQueued: boolean;
   queueJob?: AiProcessingQueueJob;
   routingSelectionReason: string;
@@ -1143,6 +1650,7 @@ export class RamtAiProviderService {
       return {
         ...baseDeterministic,
         aiRoutedModelId: 'queued',
+        aiRoutedProvider: 'queued',
         aiQueued: true,
         queueJob: result.queueJob,
         routingSelectionReason: result.message,
@@ -1186,6 +1694,7 @@ export class RamtAiProviderService {
         isBinaryProtected: baseDeterministic.isBinaryProtected,
         visualAlbumEligible: baseDeterministic.visualAlbumEligible,
         aiRoutedModelId: result.modelId,
+        aiRoutedProvider: result.provider as AiProvider,
         aiQueued: false,
         routingSelectionReason: result.selectionReason,
       };
@@ -1193,6 +1702,7 @@ export class RamtAiProviderService {
       return {
         ...baseDeterministic,
         aiRoutedModelId: result.modelId,
+        aiRoutedProvider: result.provider as AiProvider,
         aiQueued: false,
         routingSelectionReason: `${result.selectionReason} (deterministic fallback parser)`,
       };
@@ -1241,6 +1751,7 @@ export class RamtAiProviderService {
         suggestedStage: 'In Development' as const,
         queued: true,
         modelId: 'queued',
+        provider: 'queued',
       };
     }
 
@@ -1257,6 +1768,7 @@ export class RamtAiProviderService {
         suggestedStage: parsed.suggestedStage || 'In Development',
         queued: false,
         modelId: result.modelId,
+        provider: result.provider,
       };
     } catch {
       return {
@@ -1265,6 +1777,7 @@ export class RamtAiProviderService {
         suggestedStage: 'In Development' as const,
         queued: false,
         modelId: result.modelId,
+        provider: result.provider,
       };
     }
   }

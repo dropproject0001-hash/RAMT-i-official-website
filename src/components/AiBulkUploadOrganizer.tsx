@@ -98,6 +98,7 @@ export const AiBulkUploadOrganizer: React.FC<AiBulkUploadOrganizerProps> = ({
   const [analyzing, setAnalyzing] = useState(false);
   const [analyzeProgress, setAnalyzeProgress] = useState('');
   const [analyzeError, setAnalyzeError] = useState('');
+  const [routingSummary, setRoutingSummary] = useState('');
   const [saving, setSaving] = useState(false);
   const [saveSummary, setSaveSummary] = useState('');
   const [drivePickerOpen, setDrivePickerOpen] = useState(false);
@@ -196,6 +197,7 @@ export const AiBulkUploadOrganizer: React.FC<AiBulkUploadOrganizerProps> = ({
     for (const r of rows) URL.revokeObjectURL(r.previewUrl);
     setRows([]);
     setAnalyzeError('');
+    setRoutingSummary('');
     setSaveSummary('');
   };
 
@@ -216,6 +218,7 @@ export const AiBulkUploadOrganizer: React.FC<AiBulkUploadOrganizerProps> = ({
 
     setAnalyzing(true);
     setAnalyzeError('');
+    setRoutingSummary('');
     setSaveSummary('');
 
     try {
@@ -237,6 +240,9 @@ export const AiBulkUploadOrganizer: React.FC<AiBulkUploadOrganizerProps> = ({
 
       const totalBatches = Math.ceil(targets.length / AI_CHUNK_SIZE);
       let processed = 0;
+      const usedProviders = new Set<string>();
+      const usedModels = new Set<string>();
+      let usedFallback = false;
 
       for (let b = 0; b < totalBatches; b += 1) {
         const chunk = targets.slice(b * AI_CHUNK_SIZE, (b + 1) * AI_CHUNK_SIZE);
@@ -276,6 +282,9 @@ export const AiBulkUploadOrganizer: React.FC<AiBulkUploadOrganizerProps> = ({
 
         const payload = (await resp.json()) as {
           error?: string;
+          routedProvider?: string;
+          routedModelId?: string;
+          fallbackUsed?: boolean;
           suggestions?: Array<{
             itemId: string;
             projectId: string;
@@ -295,6 +304,10 @@ export const AiBulkUploadOrganizer: React.FC<AiBulkUploadOrganizerProps> = ({
           );
           throw new Error(msg);
         }
+
+        if (payload.routedProvider) usedProviders.add(payload.routedProvider);
+        if (payload.routedModelId) usedModels.add(payload.routedModelId);
+        if (payload.fallbackUsed) usedFallback = true;
 
         const suggestionMap = new Map(payload.suggestions.map((s) => [s.itemId, s]));
         setRows((prev) =>
@@ -317,8 +330,21 @@ export const AiBulkUploadOrganizer: React.FC<AiBulkUploadOrganizerProps> = ({
         processed += chunk.length;
       }
 
+      const providerLabel =
+        usedProviders.has('openrouter') && usedProviders.has('gemini')
+          ? 'Gemini + OpenRouter fallback'
+          : usedProviders.has('openrouter')
+            ? 'OpenRouter fallback'
+            : usedProviders.has('gemini')
+              ? 'Gemini'
+              : 'AI router';
+      const modelNote = usedModels.size > 0 ? Array.from(usedModels).slice(0, 2).join(', ') : '';
+      setRoutingSummary(
+        `Analyzed via ${providerLabel}${modelNote ? ` · ${modelNote}` : ''}${usedFallback && !usedProviders.has('openrouter') ? ' · fallback model used' : ''}`,
+      );
+
       toast.success(
-        `AI analyzed ${processed} photo${processed === 1 ? '' : 's'} in ${language === 'taglish' ? 'Taglish' : 'English'}. Review below before uploading.`,
+        `Analyzed ${processed} photo${processed === 1 ? '' : 's'} via ${providerLabel} in ${language === 'taglish' ? 'Taglish' : 'English'}. Review below before uploading.`,
       );
     } catch (err) {
       const msg = formatUserFacingError(err);
@@ -617,6 +643,16 @@ export const AiBulkUploadOrganizer: React.FC<AiBulkUploadOrganizerProps> = ({
             <div className="flex items-start gap-2 rounded-lg border border-red-500/45 bg-red-500/12 px-4 py-3 text-xs text-red-200">
               <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-red-400" />
               <span>{analyzeError}</span>
+            </div>
+          )}
+
+          {routingSummary && !analyzeError && (
+            <div
+              data-testid="organizer-routing-summary"
+              className="flex items-center gap-2 rounded-lg border border-[#252D3C] bg-[#11151D] px-4 py-2.5 text-xs text-[#93A0B4]"
+            >
+              <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#52A0FF]" />
+              <span>{routingSummary}</span>
             </div>
           )}
 

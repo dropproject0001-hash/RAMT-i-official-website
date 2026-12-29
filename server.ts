@@ -57,17 +57,6 @@ function readFirebaseConfig(): { apiKey: string; projectId: string; firestoreDat
 const FIREBASE_CONF = readFirebaseConfig();
 const FIREBASE_API_KEY = FIREBASE_CONF.apiKey;
 
-function getGeminiClient(): GoogleGenAI | null {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') return null;
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: { 'User-Agent': 'aistudio-build' },
-    },
-  });
-}
-
 interface VerifiedFirebaseUser {
   ok: true;
   uid: string;
@@ -435,14 +424,6 @@ async function startServer() {
       return;
     }
 
-    const ai = getGeminiClient();
-    if (!ai) {
-      res.status(503).json({
-        error: 'AI Tech Search is unavailable because GEMINI_API_KEY is not configured on the server.',
-      });
-      return;
-    }
-
     try {
       const catalogContext = JSON.stringify(parsed.data.catalog);
       const routed = await aiRouter.executeInteraction({
@@ -474,7 +455,7 @@ async function startServer() {
       });
 
       if (!routed.ok) {
-        res.status(429).json({ error: routed.message });
+        res.status(routed.code === 'AI_UNAVAILABLE' ? 503 : 429).json({ error: routed.message });
         return;
       }
 
@@ -487,6 +468,7 @@ async function startServer() {
           ? jsonResult.recommendedSlugs.filter((s) => validSlugs.has(s)).slice(0, 4)
           : [],
         routedModelId: routed.modelId,
+        routedProvider: routed.provider,
       });
     } catch (err) {
       console.error('AI tech-search failed:', err);
@@ -505,14 +487,6 @@ async function startServer() {
     const parsed = AdminAssistSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: 'Invalid assistant request payload.' });
-      return;
-    }
-
-    const ai = getGeminiClient();
-    if (!ai) {
-      res.status(503).json({
-        error: 'AI Writing Assistant is unavailable because GEMINI_API_KEY is not configured on the server.',
-      });
       return;
     }
 
@@ -553,11 +527,11 @@ async function startServer() {
           },
         });
         if (!routed.ok) {
-          res.status(429).json({ error: routed.message });
+          res.status(routed.code === 'AI_UNAVAILABLE' ? 503 : 429).json({ error: routed.message });
           return;
         }
         const draft = JSON.parse(extractJsonText(routed.outputText));
-        res.json({ mode: 'project-copy', draft, routedModelId: routed.modelId });
+        res.json({ mode: 'project-copy', draft, routedModelId: routed.modelId, routedProvider: routed.provider });
         return;
       }
 
@@ -589,11 +563,17 @@ async function startServer() {
         },
       });
       if (!routed.ok) {
-        res.status(429).json({ error: routed.message });
+        res.status(routed.code === 'AI_UNAVAILABLE' ? 503 : 429).json({ error: routed.message });
         return;
       }
       const draft = JSON.parse(extractJsonText(routed.outputText));
-      res.json({ mode: 'update-draft', language: parsed.data.language, draft, routedModelId: routed.modelId });
+      res.json({
+        mode: 'update-draft',
+        language: parsed.data.language,
+        draft,
+        routedModelId: routed.modelId,
+        routedProvider: routed.provider,
+      });
     } catch (err) {
       console.error('AI admin-assist failed:', err);
       res.status(500).json({ error: 'AI drafting request failed. Please try again.' });
@@ -611,14 +591,6 @@ async function startServer() {
     const parsed = OrganizeUploadsSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: 'Invalid upload organizer payload. Send 1–12 valid preview images.' });
-      return;
-    }
-
-    const ai = getGeminiClient();
-    if (!ai) {
-      res.status(503).json({
-        error: 'AI Upload Organizer is unavailable because GEMINI_API_KEY is not configured on the server.',
-      });
       return;
     }
 
@@ -708,7 +680,7 @@ async function startServer() {
       });
 
       if (!routed.ok) {
-        res.status(429).json({ error: routed.message });
+        res.status(routed.code === 'AI_UNAVAILABLE' ? 503 : 429).json({ error: routed.message });
         return;
       }
 
@@ -748,7 +720,13 @@ async function startServer() {
         };
       });
 
-      res.json({ language, suggestions: normalized });
+      res.json({
+        language,
+        suggestions: normalized,
+        routedProvider: routed.provider,
+        routedModelId: routed.modelId,
+        fallbackUsed: routed.provider === 'openrouter' || routed.fallbackChain.length > 0,
+      });
     } catch (err) {
       console.error('AI organize-uploads failed:', err);
       res.status(500).json({ error: 'Unable to analyze uploaded images right now. Please try again.' });
@@ -869,14 +847,6 @@ async function startServer() {
       return;
     }
 
-    const ai = getGeminiClient();
-    if (!ai) {
-      res.status(503).json({
-        error: 'Tier 1 AI Monitor is unavailable because GEMINI_API_KEY is not configured on the server.',
-      });
-      return;
-    }
-
     const validProjectIds = new Set(projects.map((p) => p.id));
     const fallbackProjectId =
       preferredProjectId && validProjectIds.has(preferredProjectId) ? preferredProjectId : projects[0].id;
@@ -940,7 +910,7 @@ async function startServer() {
       });
 
       if (!routed.ok) {
-        res.status(429).json({ error: routed.message });
+        res.status(routed.code === 'AI_UNAVAILABLE' ? 503 : 429).json({ error: routed.message });
         return;
       }
 
@@ -972,7 +942,12 @@ async function startServer() {
         verifiedFact: Boolean(s.verifiedFact),
       }));
 
-      res.json({ tier: 'tier_1_monitor', signals: safeSignals });
+      res.json({
+        tier: 'tier_1_monitor',
+        signals: safeSignals,
+        routedProvider: routed.provider,
+        routedModelId: routed.modelId,
+      });
     } catch (err) {
       console.error('Tier 1 update-monitor failed:', err);
       res.status(500).json({ error: 'Tier 1 Monitor scan failed. Please try again.' });
@@ -990,14 +965,6 @@ async function startServer() {
     const parsed = AiUpdateOrganizeSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: 'Invalid organizer payload.' });
-      return;
-    }
-
-    const ai = getGeminiClient();
-    if (!ai) {
-      res.status(503).json({
-        error: 'Tier 2 AI Organizer is unavailable because GEMINI_API_KEY is not configured on the server.',
-      });
       return;
     }
 
@@ -1065,7 +1032,7 @@ async function startServer() {
       });
 
       if (!routed.ok) {
-        res.status(429).json({ error: routed.message });
+        res.status(routed.code === 'AI_UNAVAILABLE' ? 503 : 429).json({ error: routed.message });
         return;
       }
 
@@ -1119,7 +1086,12 @@ async function startServer() {
         };
       });
 
-      res.json({ tier: 'tier_2_organizer', proposals: organized });
+      res.json({
+        tier: 'tier_2_organizer',
+        proposals: organized,
+        routedProvider: routed.provider,
+        routedModelId: routed.modelId,
+      });
     } catch (err) {
       console.error('Tier 2 update-organize failed:', err);
       res.status(500).json({ error: 'Tier 2 Organizer validation failed. Please try again.' });
@@ -1382,14 +1354,6 @@ async function startServer() {
       return;
     }
 
-    const ai = getGeminiClient();
-    if (!ai) {
-      res.status(503).json({
-        error: 'RAMT AI Assistant is unavailable because GEMINI_API_KEY is not configured on the server.',
-      });
-      return;
-    }
-
     const entitlement = await fetchMemberEntitlementFromFirestore(verified);
     const verifiedSummary = verified.isSuperAdmin
       ? {
@@ -1450,7 +1414,7 @@ async function startServer() {
       });
 
       if (!routed.ok) {
-        res.status(429).json({ error: routed.message });
+        res.status(routed.code === 'AI_UNAVAILABLE' ? 503 : 429).json({ error: routed.message });
         return;
       }
 
@@ -1491,6 +1455,7 @@ async function startServer() {
       res.json({
         reply: reply.slice(0, 2000),
         model: routed.modelId || CHAT_ASSISTANT_MODEL,
+        routedProvider: routed.provider,
         verifiedEntitlement: verifiedSummary,
         channelMessage,
       });
@@ -1622,6 +1587,7 @@ async function startServer() {
     res.json({
       models: aiRouter.listModels(),
       settings: aiRouter.getSettings(),
+      providersConfigured: aiRouter.getProvidersConfigured(),
       logs: aiRouter.getLogs(120),
       queue: aiRouter.getQueue(100),
     });
@@ -1634,7 +1600,10 @@ async function startServer() {
       return;
     }
     const result = await aiRouter.discoverModels();
-    res.json(result);
+    res.json({
+      ...result,
+      providersConfigured: aiRouter.getProvidersConfigured(),
+    });
   });
 
   app.patch('/api/ai/router/models/:modelId', async (req, res) => {
@@ -1669,6 +1638,7 @@ async function startServer() {
     }
     const SettingsSchema = z.object({
       paidFallbackEnabled: z.boolean().optional(),
+      openRouterFallbackEnabled: z.boolean().optional(),
       autoAttachConfidenceThreshold: z.number().int().min(50).max(100).optional(),
       cooldownSeconds: z.number().int().min(10).max(3600).optional(),
       maxRetriesPerModel: z.number().int().min(0).max(5).optional(),

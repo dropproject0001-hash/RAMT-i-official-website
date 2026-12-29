@@ -2279,7 +2279,12 @@ export async function adminSaveAiRoutingSettingsToFirestore(
   if (current.uid === 'anonymous') throw new Error('Super Admin authentication required.');
   try {
     await setDoc(doc(db, 'ai_routing_settings', 'global'), {
-      ...settings,
+      paidFallbackEnabled: Boolean(settings.paidFallbackEnabled),
+      openRouterFallbackEnabled: settings.openRouterFallbackEnabled !== false,
+      autoAttachConfidenceThreshold: Math.min(100, Math.max(50, Math.round(settings.autoAttachConfidenceThreshold))),
+      cooldownSeconds: Math.min(3600, Math.max(10, Math.round(settings.cooldownSeconds))),
+      maxRetriesPerModel: Math.min(5, Math.max(0, Math.round(settings.maxRetriesPerModel))),
+      autoPublishVisualUpdates: Boolean(settings.autoPublishVisualUpdates),
       updatedBy: current.uid,
       updatedAt: serverTimestamp(),
     });
