@@ -26,11 +26,12 @@ export const DEFAULT_SUBSCRIPTION_PLANS: SubscriptionPlanRecord[] = [
     amountCents: 0,
     currency: 'USD',
     billingInterval: 'free',
-    tagline: 'Stay notified on Free-Tier academic builds and public prototype announcements.',
+    pricingStatus: 'approved',
+    tagline: 'Free-tier academic notifications, public prototype announcements, and RAMT AI Assistant access.',
     perks: [
       'Free-Tier & Academic V1 release bulletins',
       'Public open-prototype announcement alerts',
-      'Read-only overview of Chat Hub announcements',
+      'Direct RAMT AI Assistant tab & on-screen verification status',
     ],
     unlocksChatHub: false,
     unlocksPrototypes: false,
@@ -45,12 +46,13 @@ export const DEFAULT_SUBSCRIPTION_PLANS: SubscriptionPlanRecord[] = [
     name: 'Supporter / Donator Pass',
     slug: 'supporter-donator',
     tierKey: 'supporter',
-    amountCents: 1500,
+    amountCents: 0,
     currency: 'USD',
     billingInterval: 'one_time',
-    tagline: 'One-time contribution unlocking the live RAMTi Chat Hub under your Donator badge.',
+    pricingStatus: 'pending_approval',
+    tagline: 'Supporter track for community contributors — final contribution pricing pending management approval.',
     perks: [
-      'Full live access to RAMTi Chat Hub rooms',
+      'Eligible for live RAMTi Chat Hub rooms upon review',
       'Early-access notifications for free prototypes',
       'Verified DONATOR badge on your registered name',
     ],
@@ -67,14 +69,15 @@ export const DEFAULT_SUBSCRIPTION_PLANS: SubscriptionPlanRecord[] = [
     name: 'Pro Software Member',
     slug: 'pro-software',
     tierKey: 'pro_software',
-    amountCents: 2900,
+    amountCents: 0,
     currency: 'USD',
     billingInterval: 'monthly',
-    tagline: 'Active Pro software subscription with live Pioneer Technician guidance and prototype priority.',
+    pricingStatus: 'pending_approval',
+    tagline: 'Access to Pro channels, prototype updates, and general technical guidance — final pricing pending management approval.',
     perks: [
-      'Live chat with Owners, Panel Team & Online Pioneer Techs',
-      'Bind your registered software name & Pro license',
-      'Free-access prototype queue & Pro software builds',
+      'Access to Pro channels & AutoElectro Lab Pro discussions',
+      'Prototype updates & early calibration tooling notes',
+      'General guidance with registered software name verification',
     ],
     unlocksChatHub: true,
     unlocksPrototypes: true,
@@ -86,17 +89,18 @@ export const DEFAULT_SUBSCRIPTION_PLANS: SubscriptionPlanRecord[] = [
   },
   {
     id: 'plan-workshop-patron',
-    name: 'Workshop & Pioneer Patron',
+    name: 'Workshop Patron',
     slug: 'workshop-sponsor',
     tierKey: 'workshop_sponsor',
-    amountCents: 7900,
+    amountCents: 0,
     currency: 'USD',
     billingInterval: 'yearly',
-    tagline: 'Annual workshop-tier membership for bays, educators, and senior diagnostic technicians.',
+    pricingStatus: 'pending_approval',
+    tagline: 'Full access including live Q&A, direct troubleshooting routing, and priority updates — pricing pending management approval.',
     perks: [
-      'All Pro Software Chat Hub & Prototype channels',
-      'Direct BMW, Euro & Auto Electrical Pioneer Q&A',
-      'Priority free-tier workshop updates all year',
+      'Full access to all Chat Hub & Prototype channels',
+      'Direct Q&A & troubleshooting routing to Panel Pioneers',
+      'Priority software & free-tier workshop updates',
     ],
     unlocksChatHub: true,
     unlocksPrototypes: true,
@@ -158,22 +162,22 @@ export const PANEL_DIRECTORY_PROFILES: Array<{
     id: 'dir-ruben',
     name: 'Ruben Llego',
     role: 'owner',
-    roleLabel: 'OWNER & ARCHITECT',
-    specialty: 'Auto Electric Lab Pro, ECU Remapping & RAMTi Platform',
+    roleLabel: 'OWNER · ARCHITECT & DEVELOPER',
+    specialty: 'Namumuno sa RAMT platform, AutoElectro Lab Pro, at ECU remapping.',
   },
   {
-    id: 'dir-mine',
-    name: 'Mine Ong',
+    id: 'dir-dan-ong',
+    name: 'Dan Ong (Mine Ong)',
     role: 'team_panel',
-    roleLabel: 'PANEL PARTNER',
-    specialty: 'Strategic Leadership, Software Operations & Community Governance',
+    roleLabel: 'INVESTOR & CO-OWNER · STRATEGIC PARTNER',
+    specialty: 'Strategic Investor & Product Operations Sponsor; Executive Leadership & Ecosystem Governance.',
   },
   {
     id: 'dir-bmw-nerd',
-    name: 'BMW Nerd',
+    name: 'Sean Schultz (BMW Nerd)',
     role: 'pioneer_technician',
-    roleLabel: 'PIONEER TECHNICIAN',
-    specialty: 'BMW & Italian Supercars · Auto Electrical Specialist (Florida, USA)',
+    roleLabel: 'PIONEER TECHNICIAN & DIRECTOR',
+    specialty: 'BMW and Italian Supercars Specialist · Automotive Electrical Specialist (Florida, USA).',
   },
 ];
 
@@ -183,6 +187,82 @@ export function formatCurrencyCents(amountCents: number, currency: 'USD' | 'PHP'
   const symbol = currency === 'PHP' ? '₱' : '$';
   const whole = safe / 100;
   return Number.isInteger(whole) ? `${symbol}${whole}` : `${symbol}${whole.toFixed(2)}`;
+}
+
+export function isPricingPending(plan: Pick<SubscriptionPlanRecord, 'tierKey' | 'pricingStatus' | 'amountCents'>): boolean {
+  if (plan.tierKey === 'free_updates') return false;
+  if (plan.pricingStatus === 'approved' && plan.amountCents > 0) return false;
+  return plan.pricingStatus === 'pending_approval' || plan.amountCents === 0 || !plan.pricingStatus;
+}
+
+export type VerificationStatusKind =
+  | 'owner_verified'
+  | 'active_verified'
+  | 'pending_review'
+  | 'free_alerts_only'
+  | 'suspended'
+  | 'unverified';
+
+export interface VerificationDisplayState {
+  kind: VerificationStatusKind;
+  headline: string;
+  detail: string;
+  canLiveChat: boolean;
+}
+
+export function getVerificationDisplayState(
+  member: Pick<
+    MemberSubscriptionRecord,
+    'status' | 'chatEnabled' | 'memberRole' | 'planKey' | 'registeredDisplayName' | 'softwareLicenseRef'
+  > | null,
+  isSuperAdmin = false,
+): VerificationDisplayState {
+  if (isSuperAdmin) {
+    return {
+      kind: 'owner_verified',
+      headline: 'Owner · Full Panel Access',
+      detail: 'Authenticated as RAMT Owner & Architect.',
+      canLiveChat: true,
+    };
+  }
+  if (!member) {
+    return {
+      kind: 'unverified',
+      headline: 'No Verified Subscription Found',
+      detail: 'No active Pro or Patron record was found on file. Review your tier or submit verification details below.',
+      canLiveChat: false,
+    };
+  }
+  if (member.status === 'suspended') {
+    return {
+      kind: 'suspended',
+      headline: 'Access Suspended',
+      detail: 'This membership is currently paused pending Panel review.',
+      canLiveChat: false,
+    };
+  }
+  if (member.status === 'pending') {
+    return {
+      kind: 'pending_review',
+      headline: 'Pending Verification · Under Panel Review',
+      detail: `Submitted as "${member.registeredDisplayName}"${member.softwareLicenseRef ? ` (Ref: ${member.softwareLicenseRef})` : ''}. Chat rooms unlock once management approves.`,
+      canLiveChat: false,
+    };
+  }
+  if (member.chatEnabled || isStaffOrPioneerRole(member.memberRole)) {
+    return {
+      kind: 'active_verified',
+      headline: `${getChatRoleLabel(member.memberRole)} · Verified Active`,
+      detail: `Verified access active under "${member.registeredDisplayName}".`,
+      canLiveChat: true,
+    };
+  }
+  return {
+    kind: 'free_alerts_only',
+    headline: 'Free-Tier Insider · Alerts Only',
+    detail: 'Receive prototype notices and use the RAMT AI Assistant. Submit Pro or Patron verification to join live channels.',
+    canLiveChat: false,
+  };
 }
 
 export function getChatRoleLabel(role: ChatMemberRole): string {
@@ -199,6 +279,8 @@ export function getChatRoleLabel(role: ChatMemberRole): string {
       return 'DONATOR';
     case 'subscriber':
       return 'SUBSCRIBER';
+    case 'ai_assistant':
+      return 'RAMT AI';
     default:
       return 'MEMBER';
   }

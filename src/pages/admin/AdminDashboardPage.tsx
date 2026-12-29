@@ -23,6 +23,9 @@ import {
   adminListMemberSubscriptions,
   listChatChannels,
   getPublicSiteSettings,
+  adminListProjectFiles,
+  listProjectAlbumEntries,
+  adminListProjectApprovalRequests,
 } from '../../lib/repository';
 import { INITIAL_SITE_SETTINGS } from '../../lib/seedData';
 import { formatUserFacingError } from '../../lib/firestoreErrors';
@@ -44,10 +47,12 @@ import type {
   SubscriptionPlanRecord,
   MemberSubscriptionRecord,
   ChatChannelRecord,
+  ProjectFileRecord,
+  ProjectAlbumEntryRecord,
+  ProjectApprovalRequestRecord,
 } from '../../lib/types';
 import { DEFAULT_CHAT_CHANNELS, DEFAULT_SUBSCRIPTION_PLANS } from '../../lib/chatAndSubscriptions';
 import { AdminLayout, type AdminSection } from '../../components/AdminLayout';
-import { GoogleDriveProvider } from '../../contexts/GoogleDriveContext';
 import { AdminOverview } from './AdminOverview';
 import { AdminProjects } from './AdminProjects';
 import { AdminCategories } from './AdminCategories';
@@ -63,6 +68,8 @@ import { AdminBackupRecovery } from './AdminBackupRecovery';
 import { AdminAiUpdateCenter } from './AdminAiUpdateCenter';
 import { AdminWorkspaceStudio } from './AdminWorkspaceStudio';
 import { AdminChatSubscriptions } from './AdminChatSubscriptions';
+import { AdminProjectApprovals } from './AdminProjectApprovals';
+import { AdminAiRouterConsole } from './AdminAiRouterConsole';
 
 export const AdminDashboardPage: React.FC = () => {
   const { user, authReady, isSuperAdmin } = useAuth();
@@ -85,6 +92,9 @@ export const AdminDashboardPage: React.FC = () => {
   const [subscriptionPlans, setSubscriptionPlans] = useState<SubscriptionPlanRecord[]>(DEFAULT_SUBSCRIPTION_PLANS);
   const [memberSubscriptions, setMemberSubscriptions] = useState<MemberSubscriptionRecord[]>([]);
   const [chatChannels, setChatChannels] = useState<ChatChannelRecord[]>(DEFAULT_CHAT_CHANNELS);
+  const [projectFiles, setProjectFiles] = useState<ProjectFileRecord[]>([]);
+  const [projectAlbums, setProjectAlbums] = useState<ProjectAlbumEntryRecord[]>([]);
+  const [approvalRequests, setApprovalRequests] = useState<ProjectApprovalRequestRecord[]>([]);
   const [settings, setSettings] = useState<SiteSettingsRecord>({
     id: 'public',
     ...INITIAL_SITE_SETTINGS,
@@ -92,7 +102,7 @@ export const AdminDashboardPage: React.FC = () => {
   });
 
   const refreshAll = useCallback(async () => {
-    const [pr, ca, al, ph, up, an, dc, inq, us, pe, lg, ma, aiUpd, pl, ms, ch, st] = await Promise.all([
+    const [pr, ca, al, ph, up, an, dc, inq, us, pe, lg, ma, aiUpd, pl, ms, ch, st, pf, pa, apr] = await Promise.all([
       adminListProjects(),
       adminListCategories(),
       adminListAlbums(),
@@ -110,6 +120,9 @@ export const AdminDashboardPage: React.FC = () => {
       adminListMemberSubscriptions(),
       listChatChannels(),
       getPublicSiteSettings(),
+      adminListProjectFiles(),
+      listProjectAlbumEntries(),
+      adminListProjectApprovalRequests(),
     ]);
     setProjects(pr);
     setCategories(ca);
@@ -128,6 +141,9 @@ export const AdminDashboardPage: React.FC = () => {
     setMemberSubscriptions(ms);
     setChatChannels(ch);
     setSettings(st);
+    setProjectFiles(pf);
+    setProjectAlbums(pa);
+    setApprovalRequests(apr);
   }, []);
 
   useEffect(() => {
@@ -178,7 +194,6 @@ export const AdminDashboardPage: React.FC = () => {
   const unreadInquiries = inquiries.filter((i) => i.status === 'new').length;
 
   return (
-    <GoogleDriveProvider>
     <AdminLayout
       activeSection={section}
       onSelectSection={setSection}
@@ -206,6 +221,16 @@ export const AdminDashboardPage: React.FC = () => {
               onNavigate={setSection}
             />
           )}
+          {section === 'project-approvals' && (
+            <AdminProjectApprovals
+              requests={approvalRequests}
+              projectFiles={projectFiles}
+              albumEntries={projectAlbums}
+              projects={projects}
+              onRefresh={refreshAll}
+            />
+          )}
+          {section === 'ai-router' && <AdminAiRouterConsole />}
           {section === 'ai-updates' && (
             <AdminAiUpdateCenter
               records={aiUpdateRecords}
@@ -325,6 +350,5 @@ export const AdminDashboardPage: React.FC = () => {
         </>
       )}
     </AdminLayout>
-    </GoogleDriveProvider>
   );
 };

@@ -114,22 +114,25 @@ test('effects, sound default-OFF policy, and executive defaults normalize safely
   assert.equal(normalized.executives[0].name, 'Ruben Llego');
   assert.equal(normalized.executives[0].roleBadge, 'OWNER');
   assert.equal(normalized.executives[0].avatarUrl, '');
-  assert.equal(normalized.executives[1].name, 'Mine Ong');
+  assert.equal(normalized.executives[1].id, 'partner');
+  assert.equal(normalized.executives[1].name, 'Dan Ong (Mine Ong)');
   assert.equal(normalized.executives[1].roleBadge, 'PARTNER');
   assert.equal(normalized.executives[1].avatarUrl, '');
   assert.equal(normalized.executives[2].id, 'partner-bmw-nerd');
-  assert.equal(normalized.executives[2].name, 'BMW Nerd');
+  assert.equal(normalized.executives[2].name, 'Sean Schultz (BMW Nerd)');
   assert.equal(normalized.executives[2].roleBadge, 'PARTNER');
 
-  // Legacy 2-card config automatically receives third partner without overwriting edits
+  // Legacy configs with custom edits or doubled entries cleanly normalize into 3 canonical executive profiles
   const legacy = normalizeVisualConfig({
     executives: [
       { ...normalized.executives[0], summary: 'Custom owner bio' },
-      normalized.executives[1],
+      { ...normalized.executives[1], avatarUrl: 'https://example.com/custom-avatar.jpg' },
     ],
   });
   assert.equal(legacy.executives.length, 3);
   assert.equal(legacy.executives[0].summary, 'Custom owner bio');
+  assert.equal(legacy.executives[1].name, 'Dan Ong (Mine Ong)');
+  assert.equal(legacy.executives[1].avatarUrl, 'https://example.com/custom-avatar.jpg');
   assert.equal(legacy.executives[2].id, 'partner-bmw-nerd');
 });
 

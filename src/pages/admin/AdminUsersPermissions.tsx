@@ -1,9 +1,12 @@
 import React, { useState } from 'react';
 import { Plus, Trash2, X, ShieldCheck } from 'lucide-react';
+import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
+import { db } from '../../lib/firebase';
 import { adminSaveUser, adminDeleteUser } from '../../lib/repository';
 import { formatUserFacingError } from '../../lib/firestoreErrors';
 import {
   SUPER_ADMIN_EMAIL,
+  safeId,
   type PermissionRuleRecord,
   type UserAccountRecord,
   type UserRole,
@@ -32,17 +35,33 @@ export const AdminUsersPermissions: React.FC<AdminUsersPermissionsProps> = ({
     if (!editing?.email?.trim() || !editing.displayName?.trim()) return;
     setBusy(true);
     try {
+      const email = editing.email.trim().toLowerCase();
+      const role = editing.role || 'viewer';
+      const userId = editing.id || safeId('usr');
+
       await adminSaveUser(
         {
-          email: editing.email.trim().toLowerCase(),
+          email,
           displayName: editing.displayName.trim(),
-          role: editing.role || 'viewer',
+          role,
           status: editing.status || 'active',
           notes: editing.notes || '',
         },
         editing.id,
       );
-      toast.success('Access record saved.');
+
+      if (role === 'super_admin') {
+        await setDoc(doc(db, 'admins', userId), {
+          uid: userId,
+          email,
+          displayName: editing.displayName.trim().slice(0, 120),
+          role: 'super_admin',
+          updatedAt: serverTimestamp(),
+          createdAt: serverTimestamp(),
+        });
+      }
+
+      toast.success('Access record and Super Admin authorization saved.');
       setEditing(null);
       await onRefresh();
     } catch (err) {
@@ -167,11 +186,48 @@ export const AdminUsersPermissions: React.FC<AdminUsersPermissionsProps> = ({
       {editing && (
         <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
           <div className="w-full max-w-md rounded-xl border border-[#252D3C] bg-[#11151D] p-6">
-            <div className="flex items-center justify-between mb-5">
-              <h2 className="font-display text-lg font-semibold text-[#F1F5FA]">Add Access Record</h2>
+            <div className="flex items-center justify-between mb-4">
+              <h2 className="font-display text-lg font-semibold text-[#F1F5FA]">Add Super Admin / Access Record</h2>
               <button type="button" onClick={() => setEditing(null)} className="text-[#93A0B4] hover:text-white">
                 <X className="h-5 w-5" />
               </button>
+            </div>
+            <div className="mb-4 p-3 rounded-lg border border-[#252D3C] bg-[#0B0E14] space-y-2">
+              <div className="text-[11px] font-semibold text-[#93A0B4]">Quick Super Admin Presets:</div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setEditing({
+                      ...editing,
+                      displayName: 'Sean Schultz (BMW Nerd)',
+                      email: 'sean.schultz@bmw.com',
+                      role: 'super_admin',
+                      status: 'active',
+                      notes: 'Pioneer Technician & Director · BMW & Italian Supercars Specialist',
+                    })
+                  }
+                  className="rounded border border-[#252D3C] bg-[#171C26] px-2.5 py-1 text-xs text-emerald-400 hover:border-[#2E8BFF]"
+                >
+                  + Sir Sean Schultz
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setEditing({
+                      ...editing,
+                      displayName: 'Dan Ong (Mine Ong)',
+                      email: 'danong@ramt.io',
+                      role: 'super_admin',
+                      status: 'active',
+                      notes: 'Investor & Co-owner · Strategic Partner & Product Operations',
+                    })
+                  }
+                  className="rounded border border-[#252D3C] bg-[#171C26] px-2.5 py-1 text-xs text-[#22D3EE] hover:border-[#2E8BFF]"
+                >
+                  + Sir Dan Ong
+                </button>
+              </div>
             </div>
             <form onSubmit={(e) => void handleSave(e)} className="space-y-4">
               <div>

@@ -38,6 +38,12 @@ import {
   type MemberSubscriptionRecord,
   type ChatChannelRecord,
   type ChatMessageRecord,
+  type ProjectFileRecord,
+  type ProjectFileVersionRecord,
+  type ProjectAlbumEntryRecord,
+  type ProjectTimelineEventRecord,
+  type ProjectApprovalRequestRecord,
+  type AiRoutingSettingsRecord,
 } from './types';
 import { DEFAULT_CHAT_CHANNELS, DEFAULT_SUBSCRIPTION_PLANS } from './chatAndSubscriptions';
 import {
@@ -1668,6 +1674,7 @@ export async function adminSaveSubscriptionPlan(
     amountCents: Math.max(0, Math.round(input.amountCents)),
     currency: input.currency || 'USD',
     billingInterval: input.billingInterval,
+    pricingStatus: input.pricingStatus || 'pending_approval',
     tagline: (input.tagline || '').slice(0, 240),
     perks: (input.perks || []).slice(0, 12).map((p) => String(p).slice(0, 140)),
     unlocksChatHub: Boolean(input.unlocksChatHub),
@@ -1963,6 +1970,322 @@ export async function adminSeedChatAndSubscriptionDefaults(): Promise<{ plans: n
   await batch.commit();
   await logActivity('seed', 'chat_hub', 'Initialized default subscription plans and RAMTi Chat Hub channels');
   return { plans: DEFAULT_SUBSCRIPTION_PLANS.length, channels: DEFAULT_CHAT_CHANNELS.length };
+}
+
+/* ─── Project Hub File Repository, Versioning, Albums & Approvals ─────── */
+
+export async function listProjectFiles(projectId?: string): Promise<ProjectFileRecord[]> {
+  try {
+    const q = projectId
+      ? query(collection(db, 'project_files'), where('projectId', '==', projectId), limit(300))
+      : query(collection(db, 'project_files'), limit(300));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => ({
+      id: d.id,
+      ...(d.data() as Omit<ProjectFileRecord, 'id'>),
+    }));
+  } catch (err) {
+    console.warn('listProjectFiles query fallback:', err);
+    return [];
+  }
+}
+
+export async function adminListProjectFiles(): Promise<ProjectFileRecord[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'project_files'), limit(400)));
+    return snap.docs.map((d) => ({
+      id: d.id,
+      ...(d.data() as Omit<ProjectFileRecord, 'id'>),
+    }));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'project_files');
+  }
+}
+
+export async function createProjectFileWithVersionAndTimeline(params: {
+  file: Omit<ProjectFileRecord, 'id' | 'uploadedAt' | 'createdAt' | 'updatedAt' | 'createdBy' | 'updatedBy'>;
+  changeSummary: string;
+  albumEntry?: Omit<
+    ProjectAlbumEntryRecord,
+    'id' | 'createdAt' | 'updatedAt' | 'uploadedBy' | 'uploadedByName'
+  > | null;
+  approvalRequest?: Omit<
+    ProjectApprovalRequestRecord,
+    'id' | 'createdAt' | 'updatedAt' | 'requestedBy' | 'requestedByName'
+  > | null;
+  timelineEvent: Omit<
+    ProjectTimelineEventRecord,
+    'id' | 'createdAt' | 'actorId' | 'actorName'
+  >;
+}): Promise<{ fileId: string; versionId: string; albumEntryId?: string; approvalId?: string }> {
+  const current = actor();
+  if (current.uid === 'anonymous') throw new Error('Authentication required to archive files.');
+
+  const batch = writeBatch(db);
+  const fileId = params.file.fileId || safeId('pfile');
+  const versionId = params.file.versionId || safeId('pver');
+  const timelineId = safeId('ptim');
+  let albumEntryId: string | undefined;
+  let approvalId: string | undefined;
+
+  if (params.albumEntry) {
+    albumEntryId = safeId('palb');
+    batch.set(
+      doc(db, 'project_album_entries', albumEntryId),
+      cleanPayload({
+        ...params.albumEntry,
+        relatedFileIds: Array.from(new Set([...(params.albumEntry.relatedFileIds || []), fileId])).slice(0, 12),
+        uploadedBy: current.uid,
+        uploadedByName: params.file.uploaderName.slice(0, 120),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      }),
+    );
+  }
+
+  if (params.approvalRequest) {
+    approvalId = safeId('papr');
+    batch.set(
+      doc(db, 'project_approval_requests', approvalId),
+      cleanPayload({
+        ...params.approvalRequest,
+        targetFileId: fileId,
+        targetAlbumEntryId: albumEntryId,
+        requestedBy: current.uid,
+        requestedByName: params.file.uploaderName.slice(0, 120),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      }),
+    );
+  }
+
+  batch.set(
+    doc(db, 'project_files', fileId),
+    cleanPayload({
+      ...params.file,
+      fileId,
+      versionId,
+      albumEntryId,
+      uploaderId: current.uid,
+      createdBy: current.uid,
+      updatedBy: current.uid,
+      uploadedAt: serverTimestamp(),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    }),
+  );
+
+  batch.set(
+    doc(db, 'project_file_versions', versionId),
+    cleanPayload({
+      fileId,
+      projectId: params.file.projectId,
+      versionNumber: params.file.versionNumber,
+      originalFilename: params.file.originalFilename,
+      fileSize: params.file.fileSize,
+      checksumSha256: params.file.checksumSha256,
+      storageProvider: params.file.storageProvider,
+      storageRef: params.file.storageRef,
+      driveFileId: params.file.driveFileId,
+      uploadedBy: current.uid,
+      uploaderName: params.file.uploaderName,
+      changeSummary: params.changeSummary.slice(0, 600),
+      createdAt: serverTimestamp(),
+    }),
+  );
+
+  batch.set(
+    doc(db, 'project_timeline_events', timelineId),
+    cleanPayload({
+      ...params.timelineEvent,
+      actorId: current.uid,
+      actorName: params.file.uploaderName,
+      relatedFileId: fileId,
+      relatedAlbumEntryId: albumEntryId,
+      versionNumber: params.file.versionNumber,
+      createdAt: serverTimestamp(),
+    }),
+  );
+
+  try {
+    await batch.commit();
+    return { fileId, versionId, albumEntryId, approvalId };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `project_files/${fileId}`);
+  }
+}
+
+export async function listProjectFileVersions(projectId?: string): Promise<ProjectFileVersionRecord[]> {
+  try {
+    const q = projectId
+      ? query(collection(db, 'project_file_versions'), where('projectId', '==', projectId), limit(300))
+      : query(collection(db, 'project_file_versions'), limit(300));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => ({
+      id: d.id,
+      ...(d.data() as Omit<ProjectFileVersionRecord, 'id'>),
+    }));
+  } catch {
+    return [];
+  }
+}
+
+export async function listProjectAlbumEntries(projectId?: string): Promise<ProjectAlbumEntryRecord[]> {
+  try {
+    const q = projectId
+      ? query(collection(db, 'project_album_entries'), where('projectId', '==', projectId), limit(250))
+      : query(collection(db, 'project_album_entries'), limit(250));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => ({
+      id: d.id,
+      ...(d.data() as Omit<ProjectAlbumEntryRecord, 'id'>),
+    }));
+  } catch {
+    return [];
+  }
+}
+
+export async function listProjectTimelineEvents(projectId?: string): Promise<ProjectTimelineEventRecord[]> {
+  try {
+    const q = projectId
+      ? query(collection(db, 'project_timeline_events'), where('projectId', '==', projectId), limit(300))
+      : query(collection(db, 'project_timeline_events'), limit(300));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => ({
+      id: d.id,
+      ...(d.data() as Omit<ProjectTimelineEventRecord, 'id'>),
+    }));
+  } catch {
+    return [];
+  }
+}
+
+export async function adminListProjectApprovalRequests(): Promise<ProjectApprovalRequestRecord[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'project_approval_requests'), limit(250)));
+    return snap.docs.map((d) => ({
+      id: d.id,
+      ...(d.data() as Omit<ProjectApprovalRequestRecord, 'id'>),
+    }));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'project_approval_requests');
+  }
+}
+
+export async function adminResolveProjectApproval(params: {
+  request: ProjectApprovalRequestRecord;
+  decision: 'approved' | 'rejected';
+  targetProjectId?: string;
+  targetProjectTitle?: string;
+  visibility?: ProjectFileRecord['visibility'];
+  publishAlbumEntry?: boolean;
+  reviewNotes?: string;
+}): Promise<void> {
+  const current = actor();
+  if (current.uid === 'anonymous') throw new Error('Super Admin authentication required.');
+  const batch = writeBatch(db);
+
+  batch.update(doc(db, 'project_approval_requests', params.request.id), cleanPayload({
+    status: params.decision,
+    projectId: params.targetProjectId || params.request.projectId,
+    reviewedBy: current.uid,
+    reviewNotes: (params.reviewNotes || '').slice(0, 600),
+    updatedAt: serverTimestamp(),
+  }));
+
+  if (params.request.targetFileId) {
+    const fileUpdate: Record<string, unknown> = {
+      classificationStatus: params.decision === 'approved' ? 'approved' : 'rejected',
+      updatedBy: current.uid,
+      updatedAt: serverTimestamp(),
+    };
+    if (params.targetProjectId) {
+      fileUpdate.projectId = params.targetProjectId;
+    }
+    if (params.targetProjectTitle) {
+      fileUpdate.projectTitle = params.targetProjectTitle.slice(0, 140);
+    }
+    if (params.visibility) {
+      fileUpdate.visibility = params.visibility;
+    }
+    batch.update(doc(db, 'project_files', params.request.targetFileId), cleanPayload(fileUpdate));
+  }
+
+  if (params.request.targetAlbumEntryId) {
+    const albumUpdate: Record<string, unknown> = {
+      publicationStatus:
+        params.decision === 'approved' && params.publishAlbumEntry !== false ? 'published' : 'archived',
+      approvedBy: current.uid,
+      updatedAt: serverTimestamp(),
+    };
+    if (params.visibility) {
+      albumUpdate.visibility = params.visibility;
+    }
+    batch.update(
+      doc(db, 'project_album_entries', params.request.targetAlbumEntryId),
+      cleanPayload(albumUpdate),
+    );
+  }
+
+  const effectiveProjectId = params.targetProjectId || params.request.projectId;
+  if (effectiveProjectId) {
+    const timelineId = safeId('ptim');
+    batch.set(
+      doc(db, 'project_timeline_events', timelineId),
+      cleanPayload({
+        projectId: effectiveProjectId,
+        eventType: 'approval',
+        title:
+          params.decision === 'approved'
+            ? `Admin approved ${params.request.suggestedFilename || 'project artifact'}`
+            : `Admin rejected ${params.request.suggestedFilename || 'project artifact'}`,
+        description: params.reviewNotes || params.request.aiSummary || '',
+        actorId: current.uid,
+        actorName: current.email,
+        relatedFileId: params.request.targetFileId,
+        relatedAlbumEntryId: params.request.targetAlbumEntryId,
+        visibility: params.visibility || 'member',
+        createdAt: serverTimestamp(),
+      }),
+    );
+  }
+
+  try {
+    await batch.commit();
+    await logActivity(
+      params.decision === 'approved' ? 'approve' : 'reject',
+      'project_approval',
+      `${params.decision.toUpperCase()} approval request ${params.request.id}`,
+      params.request.id,
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `project_approval_requests/${params.request.id}`);
+  }
+}
+
+export async function adminDeleteProjectFile(fileId: string, originalFilename: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'project_files', fileId));
+    await logActivity('delete', 'project_file', `Removed file record "${originalFilename}"`, fileId);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `project_files/${fileId}`);
+  }
+}
+
+export async function adminSaveAiRoutingSettingsToFirestore(
+  settings: Omit<AiRoutingSettingsRecord, 'id' | 'updatedBy' | 'updatedAt'>,
+): Promise<void> {
+  const current = actor();
+  if (current.uid === 'anonymous') throw new Error('Super Admin authentication required.');
+  try {
+    await setDoc(doc(db, 'ai_routing_settings', 'global'), {
+      ...settings,
+      updatedBy: current.uid,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'ai_routing_settings/global');
+  }
 }
 
 

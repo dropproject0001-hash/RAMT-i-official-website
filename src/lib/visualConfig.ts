@@ -380,14 +380,14 @@ export const DEFAULT_EXECUTIVES: VisualExecutiveProfile[] = [
     id: 'owner',
     roleBadge: 'OWNER',
     name: 'Ruben Llego',
-    designation: 'Owner & Head Developer',
-    category: 'Lead Systems Architect',
+    designation: 'Owner, Architect & Developer',
+    category: 'RAMT Platform · AutoElectro Lab Pro · ECU Remapping',
     summary:
-      'Founder and lead developer of the RAMTi ecosystem, overseeing automotive electrical diagnostic software, ECU calibration research, and platform architecture.',
+      'Founder, architect, and lead developer of the RAMT platform, AutoElectro Lab Pro, and ECU remapping systems.',
     email: '',
-    responsibilities: 'System Architecture · Innovation · Technical Leadership',
+    responsibilities: 'RAMT Platform · AutoElectro Lab Pro · ECU Remapping',
     credentials: [
-      'Architect of Auto Electric Lab Pro Remastered & V1 Academic Edition',
+      'Architect of Auto Electro Lab Pro Remastered & V1 Academic Edition',
       'Lead Developer for RAMTi AutoSync live telemetry and diagnostics',
       'Lead Systems Architect for RAMTi Open Remap prototype testing',
     ],
@@ -401,16 +401,17 @@ export const DEFAULT_EXECUTIVES: VisualExecutiveProfile[] = [
   {
     id: 'partner',
     roleBadge: 'PARTNER',
-    name: 'Mine Ong',
-    designation: 'Strategic Partner',
-    category: 'Executive Partnership',
+    name: 'Dan Ong (Mine Ong)',
+    designation: 'Investor & Co-owner · Strategic Partner',
+    category: 'Strategic Investor · Product Operations Sponsor',
     summary:
-      'Strategic executive partner collaborating on the advancement, operational direction, and innovation growth of the RAMTi automotive engineering ecosystem.',
+      'Strategic Investor, Co-owner, and Executive Partner sponsoring RAMT product operations, platform scaling, and ecosystem governance.',
     email: '',
-    responsibilities: 'Strategic Direction · Executive Partnership · Ecosystem Growth',
+    responsibilities: 'Strategic Investor · Co-owner · Product Operations & Ecosystem Governance',
     credentials: [
-      'Executive Partnership for RAMTi Innovation Hub initiatives',
-      'Collaborative oversight on platform expansion and deployment',
+      'Co-owner and Strategic Investor for RAMT Community & Pro Workspace',
+      'Product Operations Sponsor overseeing long-term platform expansion',
+      'Executive Partnership & Ecosystem Governance for RAMTi Innovation Hub',
     ],
     avatarUrl: '',
     originalAvatarUrl: '',
@@ -422,17 +423,17 @@ export const DEFAULT_EXECUTIVES: VisualExecutiveProfile[] = [
   {
     id: 'partner-bmw-nerd',
     roleBadge: 'PARTNER',
-    name: 'BMW Nerd',
-    designation: 'Technical Partner · Pioneer & Specialist',
-    category: 'BMW & Italian Supercars · Florida, USA',
+    name: 'Sean Schultz (BMW Nerd)',
+    designation: 'Pioneer Technician & Director',
+    category: 'BMW & Italian Supercars · Automotive Electrical Specialist',
     summary:
-      'Renowned automotive electrical technician, mechanic, and specialist based in Florida, USA, specializing in BMW and Italian supercars. A pioneer and innovator whose foundational knowledge significantly contributed to modern automotive technology and the RAMTi software ecosystem.',
+      'Pioneer Technician and Director specializing in BMW and Italian supercars alongside complex automotive electrical diagnostics from Florida, USA.',
     email: '',
-    responsibilities: 'BMW & Italian Supercars · Auto Electrical Mastery · Foundational Tech Innovation',
+    responsibilities: 'BMW & Italian Supercars Specialist · Automotive Electrical Specialist',
     credentials: [
-      'Specialist Auto Electrical Technician & Mechanic — BMW and Italian Supercars (Florida, USA)',
-      'Pioneer and foundational knowledge authority behind modern automotive electrical diagnostics',
-      'Key innovator and major technical contributor to the RAMTi software platform',
+      'Pioneer Technician & Director — BMW and Italian Supercars Specialist (Florida, USA)',
+      'Senior Automotive Electrical Specialist & foundational diagnostic innovator',
+      'Direct technical mentor for hands-on ECU and electrical troubleshooting',
     ],
     avatarUrl: '',
     originalAvatarUrl: '',
@@ -1241,7 +1242,7 @@ export function normalizeVisualConfig(input: unknown): VisualSiteConfig {
       if (!Array.isArray(raw.executives) || raw.executives.length === 0) {
         return base.executives;
       }
-      const normalized = raw.executives.slice(0, 6).map((exec, idx) => {
+      const normalized: VisualExecutiveProfile[] = raw.executives.slice(0, 6).map((exec, idx) => {
         const fallback = base.executives[idx] || base.executives[0];
         return {
           id: typeof exec?.id === 'string' && exec.id.trim() ? exec.id.slice(0, 40) : `exec-${idx}`,
@@ -1277,16 +1278,41 @@ export function normalizeVisualConfig(input: unknown): VisualSiteConfig {
           visible: exec?.visible !== false,
         };
       });
-      // Seamlessly include the newly added third partner on legacy 2-card saved configs
-      const hasLegacyPairOnly =
-        normalized.length === 2 &&
-        normalized[0].id === 'owner' &&
-        normalized[1].id === 'partner';
-      const thirdPartner = base.executives.find((e) => e.id === 'partner-bmw-nerd');
-      if (hasLegacyPairOnly && thirdPartner && !normalized.some((e) => e.id === 'partner-bmw-nerd')) {
-        return [...normalized, { ...thirdPartner, credentials: [...thirdPartner.credentials] }];
-      }
-      return normalized;
+      // Deduplicate and consolidate Dan Ong (Mine Ong) and ensure canonical 3-executive roster
+      const canonicalOwner = base.executives.find((e) => e.id === 'owner') || DEFAULT_EXECUTIVES[0];
+      const canonicalPartner = base.executives.find((e) => e.id === 'partner') || DEFAULT_EXECUTIVES[1];
+      const canonicalBmwNerd = base.executives.find((e) => e.id === 'partner-bmw-nerd') || DEFAULT_EXECUTIVES[2];
+
+      const ownerCard = normalized.find((e) => e.id === 'owner') || canonicalOwner;
+      const existingPartner = normalized.find(
+        (e) => e.id === 'partner' || e.id === 'partner-elnombre' || /dan\s*ong|mine\s*ong|elnombre/i.test(e.name)
+      );
+      const bmwCard = normalized.find((e) => e.id === 'partner-bmw-nerd') || canonicalBmwNerd;
+
+      const upgraded: VisualExecutiveProfile[] = [
+        ownerCard,
+        {
+          ...canonicalPartner,
+          credentials: [...canonicalPartner.credentials],
+          avatarUrl: existingPartner?.avatarUrl || '',
+          originalAvatarUrl: existingPartner?.originalAvatarUrl || '',
+          focalX: existingPartner?.focalX ?? 50,
+          focalY: existingPartner?.focalY ?? 30,
+          zoom: existingPartner?.zoom ?? 1,
+          visible: existingPartner?.visible !== false,
+        },
+        {
+          ...canonicalBmwNerd,
+          credentials: [...canonicalBmwNerd.credentials],
+          avatarUrl: bmwCard.avatarUrl,
+          originalAvatarUrl: bmwCard.originalAvatarUrl || '',
+          focalX: bmwCard.focalX,
+          focalY: bmwCard.focalY,
+          zoom: bmwCard.zoom,
+          visible: bmwCard.visible !== false,
+        },
+      ];
+      return upgraded;
     })(),
     navItems: (() => {
       const normalized = Array.isArray(raw.navItems) && raw.navItems.length > 0

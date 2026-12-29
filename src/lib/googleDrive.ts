@@ -454,6 +454,139 @@ export async function driveFileToFileObject(token: string, item: DriveFileItem):
   return new File([blob], item.name, { type: resolvedType });
 }
 
+export async function ensureProjectVaultFolder(
+  token: string,
+  projectTitle: string,
+): Promise<{ rootId: string; vaultId: string; projectFolderId: string }> {
+  let root = await findFolderByName(token, DRIVE_HUB_ROOT_NAME);
+  if (!root) {
+    root = await createDriveFolder(token, DRIVE_HUB_ROOT_NAME);
+  }
+  let vault = await findFolderByName(token, 'Projects Vault', root.id);
+  if (!vault) {
+    vault = await createDriveFolder(token, 'Projects Vault', root.id);
+  }
+  const cleanTitle = projectTitle.trim().replace(/[\\/]/g, '-').slice(0, 120) || 'General Project';
+  let projFolder = await findFolderByName(token, cleanTitle, vault.id);
+  if (!projFolder) {
+    projFolder = await createDriveFolder(token, cleanTitle, vault.id);
+  }
+  return {
+    rootId: root.id,
+    vaultId: vault.id,
+    projectFolderId: projFolder.id,
+  };
+}
+
+export async function uploadDriveFileWithProgress(
+  token: string,
+  file: Blob,
+  parentId: string,
+  originalFileName: string,
+  mimeType?: string,
+  opts?: {
+    onProgress?: (percent: number) => void;
+    signal?: AbortSignal;
+  },
+): Promise<DriveFileItem> {
+  const resolvedMime = mimeType || file.type || 'application/octet-stream';
+  const metadata = {
+    name: originalFileName,
+    parents: parentId ? [parentId] : undefined,
+    mimeType: resolvedMime,
+  };
+
+  const form = new FormData();
+  form.append('metadata', new Blob([JSON.stringify(metadata)], { type: 'application/json' }));
+  // Preserve original filename and raw binary contents verbatim
+  form.append('file', file, originalFileName);
+
+  const params = new URLSearchParams({
+    uploadType: 'multipart',
+    fields: FILE_FIELDS,
+  });
+
+  if (typeof XMLHttpRequest === 'undefined') {
+    opts?.onProgress?.(50);
+    const result = await uploadDriveFile(token, file, parentId, originalFileName, resolvedMime);
+    opts?.onProgress?.(100);
+    return result;
+  }
+
+  return new Promise<DriveFileItem>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', `${DRIVE_UPLOAD_BASE}/files?${params.toString()}`);
+    xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+
+    const abortHandler = () => {
+      xhr.abort();
+      reject(new DOMException('Upload cancelled by user.', 'AbortError'));
+    };
+
+    if (opts?.signal) {
+      if (opts.signal.aborted) {
+        abortHandler();
+        return;
+      }
+      opts.signal.addEventListener('abort', abortHandler, { once: true });
+    }
+
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable && ev.total > 0) {
+        const pct = Math.min(99, Math.max(1, Math.round((ev.loaded / ev.total) * 100)));
+        opts?.onProgress?.(pct);
+      }
+    };
+
+    xhr.onload = () => {
+      if (opts?.signal) opts.signal.removeEventListener('abort', abortHandler);
+      if (xhr.status >= 200 && xhr.status < 300) {
+        opts?.onProgress?.(100);
+        try {
+          resolve(JSON.parse(xhr.responseText) as DriveFileItem);
+        } catch {
+          reject(new Error('Invalid JSON response from Google Drive upload.'));
+        }
+      } else {
+        const info = mapDriveApiError(xhr.status, xhr.responseText || '');
+        if (info.requiresReconnect) clearInMemoryDriveToken();
+        reject(new DriveApiError(info));
+      }
+    };
+
+    xhr.onerror = () => {
+      if (opts?.signal) opts.signal.removeEventListener('abort', abortHandler);
+      reject(new Error('Network error during Google Drive upload.'));
+    };
+
+    xhr.onabort = () => {
+      if (opts?.signal) opts.signal.removeEventListener('abort', abortHandler);
+      reject(new DOMException('Upload cancelled.', 'AbortError'));
+    };
+
+    xhr.send(form);
+  });
+}
+
+export async function downloadDriveFileToBrowser(
+  token: string,
+  fileId: string,
+  originalFileName: string,
+): Promise<void> {
+  const blob = await downloadDriveFileBlob(token, fileId);
+  const objectUrl = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = objectUrl;
+  a.download = originalFileName;
+  a.style.display = 'none';
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => {
+    URL.revokeObjectURL(objectUrl);
+    a.remove();
+  }, 1500);
+}
+
 // ─── Storage Quota Breakdown (about.get) ─────────────────────────────────────
 
 export interface DriveStorageQuotaRaw {

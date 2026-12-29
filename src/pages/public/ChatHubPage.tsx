@@ -1,8 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { GoogleAuthProvider, signInWithPopup } from 'firebase/auth';
 import {
+  AlertCircle,
+  Bot,
   Check,
+  Clock,
   Crown,
+  FolderKanban,
   Lock,
   MessageSquare,
   Radio,
@@ -10,10 +14,10 @@ import {
   ShieldCheck,
   Sparkles,
   UserCheck,
-  Users,
   Wrench,
   X,
 } from 'lucide-react';
+import { ProjectHubWorkspace } from '../../components/ProjectHubWorkspace';
 import { auth, memberGoogleProvider } from '../../lib/firebase';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
@@ -23,6 +27,8 @@ import {
   canUseChatHub,
   formatCurrencyCents,
   getChatRoleLabel,
+  getVerificationDisplayState,
+  isPricingPending,
   PANEL_DIRECTORY_PROFILES,
   partitionOnlineRoster,
   RAMTI_SOFTWARE_PRODUCTS,
@@ -62,17 +68,33 @@ function roleTextTone(role: ChatMemberRole): string {
     case 'owner':
       return 'text-amber-300';
     case 'team_panel':
-      return 'text-[#22D3EE]';
+      return 'text-[var(--ramti-secondary)]';
     case 'pioneer_technician':
       return 'text-emerald-400';
     case 'pro_member':
-      return 'text-[#52A0FF]';
+      return 'text-[var(--ramti-primary)]';
     case 'donator':
-      return 'text-violet-300';
+      return 'text-violet-400';
+    case 'ai_assistant':
+      return 'text-[var(--ramti-secondary)]';
     default:
       return 'text-[var(--ramti-muted)]';
   }
 }
+
+interface AssistantTurn {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  timestamp: string;
+}
+
+const AI_STARTER_PROMPTS = [
+  'Ano ang current verification status ng subscription ko?',
+  'Comparison ng Pro Software Member vs Workshop Patron access?',
+  'May BMW / Italian supercar electrical issue ako — sino sa panel ang dapat kausapin?',
+  'Gabay sa AutoElectro Lab Pro at ECU remapping support',
+];
 
 export const ChatHubPage: React.FC = () => {
   const { user, authReady, isSuperAdmin } = useAuth();
@@ -84,14 +106,16 @@ export const ChatHubPage: React.FC = () => {
   const [loadingInit, setLoadingInit] = useState(true);
   const [signingIn, setSigningIn] = useState(false);
 
-  // Checkout / registration state
-  const [checkoutPlan, setCheckoutPlan] = useState<SubscriptionPlanRecord | null>(null);
+  // Workspace view tabs
+  const [workspaceTab, setWorkspaceTab] = useState<'channels' | 'assistant' | 'project_hub'>('channels');
+
+  // Tier Verification / Registration Modal State
+  const [verifyPlan, setVerifyPlan] = useState<SubscriptionPlanRecord | null>(null);
   const [registeredName, setRegisteredName] = useState('');
   const [softwareProduct, setSoftwareProduct] = useState<string>(RAMTI_SOFTWARE_PRODUCTS[0]);
   const [softwareLicenseRef, setSoftwareLicenseRef] = useState('');
-  const [customSupportUsd, setCustomSupportUsd] = useState('15');
   const [freeTierOptIn, setFreeTierOptIn] = useState(true);
-  const [submittingCheckout, setSubmittingCheckout] = useState(false);
+  const [submittingVerify, setSubmittingVerify] = useState(false);
 
   // Live Chat Hub state
   const [activeChannelId, setActiveChannelId] = useState('chan-general-free-tiers');
@@ -101,11 +125,29 @@ export const ChatHubPage: React.FC = () => {
   const [wsState, setWsState] = useState<'disconnected' | 'connecting' | 'connected'>('disconnected');
   const [composerText, setComposerText] = useState('');
   const [sendingMsg, setSendingMsg] = useState(false);
+  const [mentionBusy, setMentionBusy] = useState(false);
+
+  // Dedicated RAMT AI Assistant Tab State
+  const [assistantTurns, setAssistantTurns] = useState<AssistantTurn[]>([]);
+  const [assistantInput, setAssistantInput] = useState('');
+  const [assistantBusy, setAssistantBusy] = useState(false);
 
   const wsRef = useRef<WebSocket | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const assistantEndRef = useRef<HTMLDivElement | null>(null);
+  const plansSectionRef = useRef<HTMLElement | null>(null);
 
   const hasChatAccess = canUseChatHub(membership, isSuperAdmin);
+  const verificationState = useMemo(
+    () => getVerificationDisplayState(membership, isSuperAdmin),
+    [membership, isSuperAdmin],
+  );
+
+  useEffect(() => {
+    if (user && !hasChatAccess && workspaceTab === 'channels') {
+      setWorkspaceTab('assistant');
+    }
+  }, [user, hasChatAccess, workspaceTab]);
 
   const loadInitialData = useCallback(async () => {
     setLoadingInit(true);
@@ -136,7 +178,6 @@ export const ChatHubPage: React.FC = () => {
         setMembership(null);
       }
 
-      // Fetch real sanitized presence count
       try {
         const pResp = await fetch('/api/chat/presence');
         if (pResp.ok) {
@@ -156,7 +197,6 @@ export const ChatHubPage: React.FC = () => {
     void loadInitialData();
   }, [authReady, loadInitialData]);
 
-  // Load persisted Firestore messages for selected channel whenever chat access & channel change
   const loadChannelHistory = useCallback(
     async (channelId: string) => {
       if (!user || !hasChatAccess) return;
@@ -185,7 +225,6 @@ export const ChatHubPage: React.FC = () => {
     }
   }, [user, hasChatAccess, activeChannelId, loadChannelHistory]);
 
-  // Live WebSocket connection when authorized to chat
   useEffect(() => {
     if (!user || !hasChatAccess) {
       if (wsRef.current) {
@@ -297,7 +336,6 @@ export const ChatHubPage: React.FC = () => {
     };
   }, [user, hasChatAccess]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Notify server when switching channels
   useEffect(() => {
     const socket = wsRef.current;
     if (socket && socket.readyState === WebSocket.OPEN && activeChannelId) {
@@ -308,6 +346,10 @@ export const ChatHubPage: React.FC = () => {
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, activeChannelId]);
+
+  useEffect(() => {
+    assistantEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [assistantTurns, assistantBusy]);
 
   const handleMemberGoogleSignIn = async () => {
     if (signingIn) return;
@@ -323,42 +365,34 @@ export const ChatHubPage: React.FC = () => {
     }
   };
 
-  const openSubscribeModal = (plan: SubscriptionPlanRecord) => {
-    setCheckoutPlan(plan);
-    setCustomSupportUsd(plan.amountCents > 0 ? String(plan.amountCents / 100) : '0');
+  const openVerifyModal = (plan: SubscriptionPlanRecord) => {
+    setVerifyPlan(plan);
     if (!registeredName && user?.displayName) {
       setRegisteredName(user.displayName);
     }
   };
 
-  const handleCheckoutSubmit = async (e: React.FormEvent) => {
+  const handleVerificationSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user || !checkoutPlan) return;
+    if (!user || !verifyPlan) return;
 
     const cleanName = sanitizeRegisteredName(registeredName, user.displayName || 'RAMTi Member');
-    const amountCents =
-      checkoutPlan.tierKey === 'free_updates'
-        ? 0
-        : checkoutPlan.tierKey === 'supporter'
-          ? Math.max(500, Math.round((Number(customSupportUsd) || 15) * 100))
-          : checkoutPlan.amountCents;
-
-    setSubmittingCheckout(true);
+    setSubmittingVerify(true);
     try {
       const idToken = await user.getIdToken();
-      const resp = await fetch('/api/subscriptions/checkout', {
+      const resp = await fetch('/api/subscriptions/verify', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${idToken}`,
         },
         body: JSON.stringify({
-          planKey: checkoutPlan.tierKey,
+          planKey: verifyPlan.tierKey,
           registeredDisplayName: cleanName,
           softwareProduct,
           softwareLicenseRef: softwareLicenseRef.trim(),
-          amountCents,
-          currency: checkoutPlan.currency,
+          amountCents: 0,
+          currency: verifyPlan.currency,
           freeTierUpdatesOptIn: freeTierOptIn,
         }),
       });
@@ -370,6 +404,7 @@ export const ChatHubPage: React.FC = () => {
         softwareLicenseRef?: string;
         planKey?: SubscriptionPlanRecord['tierKey'];
         memberRole?: ChatMemberRole;
+        status?: 'active' | 'pending' | 'suspended';
         amountPaidCents?: number;
         currency?: 'USD' | 'PHP';
         chatEnabled?: boolean;
@@ -379,11 +414,17 @@ export const ChatHubPage: React.FC = () => {
       };
 
       if (!resp.ok) {
-        toast.error(payload.error || 'Could not verify subscription checkout.');
+        toast.error(payload.error || 'Could not submit tier verification.');
         return;
       }
 
       const existing = membership !== null;
+      const resolvedStatus = payload.status || (verifyPlan.tierKey === 'free_updates' ? 'active' : 'pending');
+      const isPreservingApprovedStaff =
+        membership?.memberRole === 'pioneer_technician' ||
+        membership?.memberRole === 'team_panel' ||
+        membership?.memberRole === 'owner';
+
       await saveSelfMemberSubscription(
         user.uid,
         user.email || 'member@ramti.local',
@@ -392,16 +433,13 @@ export const ChatHubPage: React.FC = () => {
           softwareProduct: payload.softwareProduct || softwareProduct,
           softwareLicenseRef: payload.softwareLicenseRef || softwareLicenseRef.trim(),
           specialty: membership?.specialty || '',
-          planKey: payload.planKey || checkoutPlan.tierKey,
-          memberRole:
-            membership?.memberRole === 'pioneer_technician' ||
-            membership?.memberRole === 'team_panel' ||
-            membership?.memberRole === 'owner'
-              ? membership.memberRole
-              : payload.memberRole || 'subscriber',
-          status: 'active',
-          amountPaidCents: payload.amountPaidCents ?? amountCents,
-          currency: payload.currency || checkoutPlan.currency,
+          planKey: payload.planKey || verifyPlan.tierKey,
+          memberRole: isPreservingApprovedStaff
+            ? membership!.memberRole
+            : payload.memberRole || 'subscriber',
+          status: resolvedStatus,
+          amountPaidCents: payload.amountPaidCents ?? 0,
+          currency: payload.currency || verifyPlan.currency,
           chatEnabled: Boolean(payload.chatEnabled),
           prototypeAccess: Boolean(payload.prototypeAccess),
           freeTierUpdatesOptIn: Boolean(payload.freeTierUpdatesOptIn),
@@ -410,17 +448,92 @@ export const ChatHubPage: React.FC = () => {
         existing,
       );
 
-      toast.success(
-        payload.chatEnabled
-          ? `${checkoutPlan.name} activated — welcome to the live RAMTi Chat Hub!`
-          : 'Free-Tier prototype alert preferences saved.',
-      );
-      setCheckoutPlan(null);
+      if (resolvedStatus === 'pending') {
+        toast.success(`${verifyPlan.name} verification submitted — status is Pending Panel Review.`);
+      } else if (payload.chatEnabled) {
+        toast.success(`${verifyPlan.name} updated with full Panel chat access.`);
+      } else {
+        toast.success('Free-Tier prototype alert preferences saved.');
+      }
+
+      setVerifyPlan(null);
       await loadInitialData();
     } catch (err) {
       toast.error(formatUserFacingError(err));
     } finally {
-      setSubmittingCheckout(false);
+      setSubmittingVerify(false);
+    }
+  };
+
+  const triggerChannelMentionReply = async (
+    channelId: string,
+    channelName: string,
+    promptText: string,
+    recentChannelMessages: ChatMessageRecord[],
+  ) => {
+    if (!user) return;
+    setMentionBusy(true);
+    try {
+      const idToken = await user.getIdToken();
+      const history = recentChannelMessages.slice(-6).map((m) => ({
+        role: (m.senderRole === 'ai_assistant' ? 'assistant' : 'user') as 'user' | 'assistant',
+        content: `${m.senderDisplayName}: ${m.body}`,
+      }));
+
+      const resp = await fetch('/api/chat/assistant', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          message: promptText,
+          channelId,
+          channelName,
+          mode: 'channel_mention',
+          history,
+        }),
+      });
+
+      const payload = (await resp.json()) as {
+        error?: string;
+        reply?: string;
+        channelMessage?: ChatMessageRecord;
+      };
+
+      if (!resp.ok || !payload.reply) {
+        toast.error(payload.error || 'RAMT AI Assistant could not reply right now.');
+        return;
+      }
+
+      const aiMsgId = payload.channelMessage?.id || safeId('msg-ai');
+      const aiMsg: ChatMessageRecord = {
+        id: aiMsgId,
+        channelId,
+        senderUid: `ramt-ai-${user.uid}`,
+        senderDisplayName: 'RAMT AI Assistant',
+        senderRole: 'ai_assistant',
+        senderBadge: 'RAMT AI',
+        softwareTag: 'Official Workspace Guide',
+        body: payload.reply,
+        createdAt: new Date().toISOString(),
+      };
+
+      setMessages((prev) => appendUniqueMessage(prev, aiMsg));
+      await postChatMessageToFirestore({
+        id: aiMsgId,
+        channelId,
+        senderUid: aiMsg.senderUid,
+        senderDisplayName: aiMsg.senderDisplayName,
+        senderRole: 'ai_assistant',
+        senderBadge: 'RAMT AI',
+        softwareTag: aiMsg.softwareTag,
+        body: aiMsg.body,
+      });
+    } catch (err) {
+      toast.error(formatUserFacingError(err));
+    } finally {
+      setMentionBusy(false);
     }
   };
 
@@ -431,7 +544,7 @@ export const ChatHubPage: React.FC = () => {
 
     const currentChannel = channels.find((c) => c.id === activeChannelId);
     if (currentChannel && !canAccessChannel(currentChannel.accessLevel, membership, isSuperAdmin)) {
-      toast.error('Upgrade to Pro Software or Supporter Pass to post in this channel.');
+      toast.error('Upgrade to Pro Software or Workshop Patron to post in this channel.');
       return;
     }
 
@@ -459,6 +572,7 @@ export const ChatHubPage: React.FC = () => {
       createdAt: new Date().toISOString(),
     };
 
+    const snapshotRecent = messages.filter((m) => m.channelId === activeChannelId);
     setSendingMsg(true);
     setComposerText('');
     setMessages((prev) => appendUniqueMessage(prev, optimistic));
@@ -487,11 +601,83 @@ export const ChatHubPage: React.FC = () => {
         softwareTag,
         body: text,
       });
+
+      if (/@ramt\b/i.test(text)) {
+        await triggerChannelMentionReply(
+          activeChannelId,
+          currentChannel?.name || 'RAMTi Live Room',
+          text,
+          [...snapshotRecent, optimistic],
+        );
+      }
     } catch (err) {
       toast.error(formatUserFacingError(err));
     } finally {
       setSendingMsg(false);
     }
+  };
+
+  const askAssistantDirect = async (promptText: string) => {
+    const clean = promptText.trim();
+    if (!clean || !user || assistantBusy) return;
+
+    const userTurn: AssistantTurn = {
+      id: safeId('turn-u'),
+      role: 'user',
+      content: clean,
+      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+    };
+
+    const historySnapshot = assistantTurns.slice(-8).map((t) => ({
+      role: t.role,
+      content: t.content,
+    }));
+
+    setAssistantInput('');
+    setAssistantTurns((prev) => [...prev, userTurn]);
+    setAssistantBusy(true);
+
+    try {
+      const idToken = await user.getIdToken();
+      const resp = await fetch('/api/chat/assistant', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          message: clean,
+          channelName: 'RAMT AI Assistant Desk',
+          mode: 'assistant_tab',
+          history: historySnapshot,
+        }),
+      });
+
+      const payload = (await resp.json()) as { error?: string; reply?: string };
+      if (!resp.ok || !payload.reply) {
+        toast.error(payload.error || 'RAMT AI Assistant could not respond.');
+        return;
+      }
+
+      setAssistantTurns((prev) => [
+        ...prev,
+        {
+          id: safeId('turn-a'),
+          role: 'assistant',
+          content: payload.reply!,
+          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        },
+      ]);
+    } catch (err) {
+      toast.error(formatUserFacingError(err));
+    } finally {
+      setAssistantBusy(false);
+    }
+  };
+
+  const handleAssistantSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    void askAssistantDirect(assistantInput);
   };
 
   const visibleMessages = useMemo(
@@ -504,18 +690,18 @@ export const ChatHubPage: React.FC = () => {
 
   return (
     <div className="mx-auto max-w-7xl px-5 sm:px-8 py-10 sm:py-14 space-y-12">
-      {/* Header Section */}
+      {/* Header & On-Screen Verification Status */}
       <section className="flex flex-col lg:flex-row lg:items-end justify-between gap-6 border-b border-[var(--ramti-border)] pb-8">
         <div className="max-w-3xl space-y-3">
           <div className="inline-flex items-center gap-2 text-xs font-mono-nums font-semibold tracking-wider text-[var(--ramti-secondary)]">
             <Radio className="h-3.5 w-3.5" />
-            RAMTi COMMUNITY & PRO WORKSPACE
+            RAMT COMMUNITY &amp; PRO WORKSPACE CHAT HUB
           </div>
           <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-[var(--ramti-text)]">
-            RAMTi Chat Hub &amp; Subscriber Tiers
+            RAMT Community &amp; Pro Workspace
           </h1>
           <p className="text-sm sm:text-base text-[var(--ramti-muted)] leading-relaxed">
-            Direct technical workspace for subscribed members, website donators, and registered Pro software users. Ask questions, stay notified on free-tier &amp; early-access prototypes, and collaborate live with Owners, Panel Team, and Online Pioneer Technicians.
+            Technical guidance, Pro channel discussions, and AI-assisted member routing connected with Owners, Co-owners, and Pioneer Technicians. Subscription pricing is pending management approval—review your verification status on screen below.
           </p>
         </div>
 
@@ -525,242 +711,525 @@ export const ChatHubPage: React.FC = () => {
               type="button"
               disabled={signingIn}
               onClick={() => void handleMemberGoogleSignIn()}
-              className="inline-flex items-center gap-3 rounded-md border border-[#DADCE0] bg-white px-4 py-2.5 text-sm font-medium text-[#1F1F1F] hover:bg-[#F8FAFC] disabled:opacity-60 transition-colors"
+              className="inline-flex items-center gap-3 rounded-md border border-[var(--ramti-border)] bg-white px-4 py-2.5 text-sm font-medium text-[#1F1F1F] hover:bg-[#F8FAFC] disabled:opacity-60 transition-colors"
             >
               <GoogleButtonIcon />
               <span>{signingIn ? 'Signing in…' : 'Sign in with Google'}</span>
             </button>
           ) : (
-            <div className="rounded-lg border border-[var(--ramti-border)] bg-[var(--ramti-surface)] px-4 py-2.5 flex items-center gap-3">
-              <UserCheck className="h-4 w-4 text-emerald-400 shrink-0" />
-              <div className="text-xs">
-                <div className="font-semibold text-[var(--ramti-text)]">
+            <div className="rounded-lg border border-[var(--ramti-border)] bg-[var(--ramti-surface)] px-4 py-3 flex items-start gap-3 max-w-sm">
+              {verificationState.canLiveChat ? (
+                <UserCheck className="h-4 w-4 text-emerald-400 shrink-0 mt-0.5" />
+              ) : verificationState.kind === 'pending_review' ? (
+                <Clock className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
+              ) : (
+                <AlertCircle className="h-4 w-4 text-[var(--ramti-secondary)] shrink-0 mt-0.5" />
+              )}
+              <div className="text-xs space-y-0.5 min-w-0">
+                <div className="font-semibold text-[var(--ramti-text)] truncate">
                   {membership?.registeredDisplayName || user.displayName || 'Signed-in Member'}
                 </div>
-                <div className="font-mono-nums text-[11px] text-[var(--ramti-secondary)]">
-                  {isSuperAdmin
-                    ? 'OWNER · FULL ACCESS'
-                    : hasChatAccess
-                      ? `${getChatRoleLabel(membership?.memberRole || 'subscriber')} · CHAT UNLOCKED`
-                      : 'FREE TIER · SUBSCRIBE TO CHAT'}
+                <div className="font-mono-nums text-[11px] font-semibold text-[var(--ramti-secondary)]">
+                  {verificationState.headline}
                 </div>
+                <p className="text-[11px] text-[var(--ramti-muted)] leading-snug">
+                  {verificationState.detail}
+                </p>
               </div>
             </div>
           )}
         </div>
       </section>
 
-      {/* Live Chat Hub (Shown Prominently for Authorized Subscribers & Owners / Pioneer Techs) */}
-      {user && hasChatAccess && (
+      {/* Workspace Shell (Visible for Signed-In Members: Live Channels + Dedicated AI Assistant Tab) */}
+      {user ? (
         <section className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <h2 className="font-display text-xl font-bold text-[var(--ramti-text)] flex items-center gap-2">
-              <MessageSquare className="h-5 w-5 text-[var(--ramti-secondary)]" />
-              Live Technical Chat Rooms
-            </h2>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="inline-flex rounded-lg border border-[var(--ramti-border)] bg-[var(--ramti-surface)] p-1 self-start">
+              <button
+                type="button"
+                onClick={() => setWorkspaceTab('channels')}
+                className={`inline-flex items-center gap-2 rounded-md px-3.5 py-2 text-xs font-semibold transition-colors ${
+                  workspaceTab === 'channels'
+                    ? 'bg-[var(--ramti-primary)] text-white'
+                    : 'text-[var(--ramti-muted)] hover:text-[var(--ramti-text)]'
+                }`}
+              >
+                <MessageSquare className="h-3.5 w-3.5" />
+                Live Channels
+                {!hasChatAccess && <Lock className="h-3 w-3 opacity-75" />}
+              </button>
+              <button
+                type="button"
+                onClick={() => setWorkspaceTab('assistant')}
+                className={`inline-flex items-center gap-2 rounded-md px-3.5 py-2 text-xs font-semibold transition-colors ${
+                  workspaceTab === 'assistant'
+                    ? 'bg-[var(--ramti-primary)] text-white'
+                    : 'text-[var(--ramti-muted)] hover:text-[var(--ramti-text)]'
+                }`}
+              >
+                <Bot className="h-3.5 w-3.5" />
+                RAMT AI Assistant
+              </button>
+              <button
+                type="button"
+                onClick={() => setWorkspaceTab('project_hub')}
+                className={`inline-flex items-center gap-2 rounded-md px-3.5 py-2 text-xs font-semibold transition-colors ${
+                  workspaceTab === 'project_hub'
+                    ? 'bg-[var(--ramti-primary)] text-white'
+                    : 'text-[var(--ramti-muted)] hover:text-[var(--ramti-text)]'
+                }`}
+              >
+                <FolderKanban className="h-3.5 w-3.5" />
+                Project Hub
+              </button>
+            </div>
+
             <div className="flex items-center gap-3 text-xs font-mono-nums">
-              <span className="inline-flex items-center gap-1.5 text-[var(--ramti-muted)]">
-                <span
-                  className={`h-2 w-2 rounded-full ${
-                    wsState === 'connected'
-                      ? 'bg-emerald-400'
+              {workspaceTab === 'channels' && hasChatAccess ? (
+                <>
+                  <span className="inline-flex items-center gap-1.5 text-[var(--ramti-muted)]">
+                    <span
+                      className={`h-2 w-2 rounded-full ${
+                        wsState === 'connected'
+                          ? 'bg-emerald-400'
+                          : wsState === 'connecting'
+                            ? 'bg-amber-400'
+                            : 'bg-slate-500'
+                      }`}
+                    />
+                    {wsState === 'connected'
+                      ? 'WebSocket Live'
                       : wsState === 'connecting'
-                        ? 'bg-amber-400 animate-pulse'
-                        : 'bg-slate-500'
-                  }`}
-                />
-                {wsState === 'connected' ? 'WebSocket Live' : wsState === 'connecting' ? 'Connecting…' : 'Offline Retry'}
-              </span>
-              <span className="text-[var(--ramti-border)]">|</span>
-              <span className="text-[var(--ramti-secondary)]">{onlineRoster.length} Online Now</span>
+                        ? 'Connecting…'
+                        : 'Offline Retry'}
+                  </span>
+                  <span className="text-[var(--ramti-border)]">|</span>
+                  <span className="text-[var(--ramti-secondary)]">{onlineRoster.length} Online Now</span>
+                </>
+              ) : workspaceTab === 'project_hub' ? (
+                <span className="text-[var(--ramti-muted)]">
+                  Project Vaults · SHA-256 Versions · Update Albums
+                </span>
+              ) : (
+                <span className="text-[var(--ramti-muted)]">
+                  Bilingual Taglish &amp; English · Verified Tier Routing
+                </span>
+              )}
             </div>
           </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-12 rounded-xl border border-[var(--ramti-border)] bg-[var(--ramti-surface)] overflow-hidden min-h-[540px]">
-            {/* Left Sidebar: Channels + Real-time Online Roster */}
-            <aside className="lg:col-span-4 border-b lg:border-b-0 lg:border-r border-[var(--ramti-border)] flex flex-col bg-[var(--ramti-bg)]/60">
-              <div className="p-4 border-b border-[var(--ramti-border)] space-y-2">
-                <div className="text-[11px] font-mono-nums font-semibold tracking-wider text-[var(--ramti-muted)]">
-                  CHANNELS
+          {workspaceTab === 'project_hub' ? (
+            <ProjectHubWorkspace
+              user={user}
+              isSuperAdmin={isSuperAdmin}
+              membership={membership}
+              hasChatAccess={hasChatAccess}
+            />
+          ) : workspaceTab === 'channels' ? (
+            hasChatAccess ? (
+              <div className="grid grid-cols-1 lg:grid-cols-12 rounded-xl border border-[var(--ramti-border)] bg-[var(--ramti-surface)] overflow-hidden min-h-[540px]">
+                {/* Left Sidebar: Channels + Real-time Online Roster */}
+                <aside className="lg:col-span-4 border-b lg:border-b-0 lg:border-r border-[var(--ramti-border)] flex flex-col bg-[var(--ramti-bg)]/60">
+                  <div className="p-4 border-b border-[var(--ramti-border)] space-y-2">
+                    <div className="text-[11px] font-mono-nums font-semibold tracking-wider text-[var(--ramti-muted)]">
+                      CHANNELS
+                    </div>
+                    <div className="space-y-1">
+                      {channels.map((ch) => {
+                        const allowed = canAccessChannel(ch.accessLevel, membership, isSuperAdmin);
+                        const active = ch.id === activeChannelId;
+                        return (
+                          <button
+                            key={ch.id}
+                            type="button"
+                            disabled={!allowed}
+                            onClick={() => setActiveChannelId(ch.id)}
+                            className={`w-full text-left rounded-md px-3 py-2 text-xs transition-colors flex items-center justify-between gap-2 ${
+                              active
+                                ? 'bg-[var(--ramti-primary)]/18 text-[var(--ramti-text)] border border-[var(--ramti-primary)]/40 font-semibold'
+                                : allowed
+                                  ? 'text-[var(--ramti-muted)] hover:bg-white/5 hover:text-[var(--ramti-text)]'
+                                  : 'opacity-45 cursor-not-allowed text-[var(--ramti-muted)]'
+                            }`}
+                          >
+                            <span className="truncate"># {ch.name}</span>
+                            {!allowed && <Lock className="h-3.5 w-3.5 shrink-0" />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="p-4 space-y-4 flex-1 overflow-y-auto">
+                    <div>
+                      <div className="text-[11px] font-mono-nums font-semibold tracking-wider text-[var(--ramti-secondary)] mb-2">
+                        ONLINE PANEL &amp; PIONEERS ({groupedRoster.leadershipAndPioneers.length})
+                      </div>
+                      {groupedRoster.leadershipAndPioneers.length === 0 ? (
+                        <p className="text-xs text-[var(--ramti-muted)]">
+                          No panel or pioneer specialists currently connected to live socket.
+                        </p>
+                      ) : (
+                        <ul className="space-y-2">
+                          {groupedRoster.leadershipAndPioneers.map((m) => (
+                            <li key={m.uid} className="flex items-start gap-2 text-xs">
+                              <span className="mt-1.5 h-2 w-2 rounded-full bg-emerald-400 shrink-0" />
+                              <div className="min-w-0">
+                                <div className="font-semibold text-[var(--ramti-text)] truncate">
+                                  {m.registeredDisplayName}
+                                </div>
+                                <div className={`font-mono-nums text-[10px] ${roleTextTone(m.memberRole)}`}>
+                                  {m.badgeLabel}
+                                  {m.softwareProduct ? ` · ${m.softwareProduct}` : ''}
+                                </div>
+                              </div>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+
+                    <div className="pt-3 border-t border-[var(--ramti-border)]">
+                      <div className="text-[11px] font-mono-nums font-semibold tracking-wider text-[var(--ramti-muted)] mb-2">
+                        ONLINE SUBSCRIBERS ({groupedRoster.subscribersAndMembers.length})
+                      </div>
+                      {groupedRoster.subscribersAndMembers.length === 0 ? (
+                        <p className="text-xs text-[var(--ramti-muted)]">
+                          Waiting for other subscribers to join live room.
+                        </p>
+                      ) : (
+                        <ul className="space-y-2">
+                          {groupedRoster.subscribersAndMembers.map((m) => (
+                            <li key={m.uid} className="flex items-start gap-2 text-xs">
+                              <span className="mt-1.5 h-2 w-2 rounded-full bg-[var(--ramti-primary)] shrink-0" />
+                              <div className="min-w-0">
+                                <div className="font-medium text-[var(--ramti-text)] truncate">
+                                  {m.registeredDisplayName}
+                                </div>
+                                <div className={`font-mono-nums text-[10px] ${roleTextTone(m.memberRole)}`}>
+                                  {m.badgeLabel}
+                                  {m.softwareProduct ? ` · ${m.softwareProduct}` : ''}
+                                </div>
+                              </div>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  </div>
+                </aside>
+
+                {/* Right Workspace: Message Feed & Composer */}
+                <div className="lg:col-span-8 flex flex-col min-h-[460px]">
+                  <div className="px-5 py-3.5 border-b border-[var(--ramti-border)] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <h3 className="font-display text-base font-semibold text-[var(--ramti-text)]">
+                        # {activeChannel?.name || 'RAMTi Live Room'}
+                      </h3>
+                      {activeChannel?.description && (
+                        <p className="text-xs text-[var(--ramti-muted)]">{activeChannel.description}</p>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setComposerText((prev) =>
+                          prev.includes('@RAMT') ? prev : `@RAMT ${prev}`.trimStart(),
+                        )
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-md border border-[var(--ramti-border)] bg-[var(--ramti-bg)] px-2.5 py-1 text-[11px] font-mono-nums font-semibold text-[var(--ramti-secondary)] hover:border-[var(--ramti-secondary)]/60 shrink-0"
+                    >
+                      <Sparkles className="h-3 w-3" />
+                      Mention @RAMT
+                    </button>
+                  </div>
+
+                  <div className="flex-1 overflow-y-auto p-5 space-y-4 max-h-[380px]">
+                    {loadingHistory && visibleMessages.length === 0 ? (
+                      <div className="py-12 text-center text-xs text-[var(--ramti-muted)]">
+                        Loading conversation history…
+                      </div>
+                    ) : visibleMessages.length === 0 ? (
+                      <div className="py-12 text-center text-sm text-[var(--ramti-muted)]">
+                        No messages posted in this channel yet. Start the discussion or type <span className="font-mono-nums text-[var(--ramti-secondary)]">@RAMT</span> to ask the official AI guide!
+                      </div>
+                    ) : (
+                      visibleMessages.map((msg) => (
+                        <div
+                          key={msg.id}
+                          className={`space-y-1 ${
+                            msg.senderRole === 'ai_assistant'
+                              ? 'rounded-lg border border-[var(--ramti-border)] bg-[var(--ramti-bg)]/70 p-3'
+                              : ''
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-baseline gap-2 text-xs">
+                            <span className="font-semibold text-[var(--ramti-text)]">
+                              {msg.senderDisplayName}
+                            </span>
+                            <span className={`font-mono-nums text-[10px] font-semibold ${roleTextTone(msg.senderRole)}`}>
+                              {msg.senderBadge || getChatRoleLabel(msg.senderRole)}
+                            </span>
+                            {msg.softwareTag && (
+                              <span className="font-mono-nums text-[10px] text-[var(--ramti-muted)]">
+                                · {msg.softwareTag}
+                              </span>
+                            )}
+                            <span className="font-mono-nums text-[10px] text-[var(--ramti-muted)] ml-auto">
+                              {formatTimestamp(msg.createdAt)}
+                            </span>
+                          </div>
+                          <p className="text-sm text-[var(--ramti-text)]/90 whitespace-pre-wrap leading-relaxed pl-0.5">
+                            {msg.body}
+                          </p>
+                        </div>
+                      ))
+                    )}
+                    {mentionBusy && (
+                      <div className="text-xs font-mono-nums text-[var(--ramti-secondary)]">
+                        RAMT AI Assistant is composing a reply…
+                      </div>
+                    )}
+                    <div ref={messagesEndRef} />
+                  </div>
+
+                  <form
+                    onSubmit={(e) => void handleSendMessage(e)}
+                    className="p-4 border-t border-[var(--ramti-border)] bg-[var(--ramti-bg)]/40 flex items-center gap-3"
+                  >
+                    <input
+                      value={composerText}
+                      onChange={(e) => setComposerText(e.target.value)}
+                      maxLength={2000}
+                      placeholder={`Message as ${membership?.registeredDisplayName || user.displayName || 'Member'} (use @RAMT for AI guidance)…`}
+                      className="flex-1 rounded-md border border-[var(--ramti-border)] bg-[var(--ramti-bg)] px-3.5 py-2.5 text-sm text-[var(--ramti-text)] focus:outline-none focus:border-[var(--ramti-primary)]"
+                    />
+                    <button
+                      type="submit"
+                      disabled={!composerText.trim() || sendingMsg}
+                      className="inline-flex items-center gap-1.5 rounded-md bg-[var(--ramti-primary)] px-4 py-2.5 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50"
+                    >
+                      <Send className="h-3.5 w-3.5" />
+                      Send
+                    </button>
+                  </form>
                 </div>
-                <div className="space-y-1">
-                  {channels.map((ch) => {
-                    const allowed = canAccessChannel(ch.accessLevel, membership, isSuperAdmin);
-                    const active = ch.id === activeChannelId;
-                    return (
-                      <button
-                        key={ch.id}
-                        type="button"
-                        disabled={!allowed}
-                        onClick={() => setActiveChannelId(ch.id)}
-                        className={`w-full text-left rounded-md px-3 py-2 text-xs transition-colors flex items-center justify-between gap-2 ${
-                          active
-                            ? 'bg-[var(--ramti-primary)]/18 text-[var(--ramti-text)] border border-[var(--ramti-primary)]/40 font-semibold'
-                            : allowed
-                              ? 'text-[var(--ramti-muted)] hover:bg-white/5 hover:text-[var(--ramti-text)]'
-                              : 'opacity-45 cursor-not-allowed text-[var(--ramti-muted)]'
+              </div>
+            ) : (
+              /* On-screen Verification Prompt when Live Channels require verification */
+              <div className="rounded-xl border border-[var(--ramti-border)] bg-[var(--ramti-surface)] p-6 sm:p-8 flex flex-col md:flex-row md:items-center justify-between gap-6">
+                <div className="space-y-2 max-w-2xl">
+                  <div className="font-mono-nums text-xs font-semibold text-[var(--ramti-secondary)]">
+                    LIVE CHANNELS VERIFICATION REQUIRED
+                  </div>
+                  <h3 className="font-display text-xl font-bold text-[var(--ramti-text)]">
+                    {verificationState.headline}
+                  </h3>
+                  <p className="text-sm text-[var(--ramti-muted)] leading-relaxed">
+                    {verificationState.detail} Meanwhile, you can use the <strong className="text-[var(--ramti-text)]">RAMT AI Assistant</strong> tab for technical Q&amp;A, tier comparison, or escalation to Ruben Llego, Dan Ong (Mine Ong), or Sean Schultz (BMW Nerd).
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-3 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => plansSectionRef.current?.scrollIntoView({ behavior: 'smooth' })}
+                    className="rounded-md bg-[var(--ramti-primary)] px-4 py-2.5 text-xs font-semibold text-white hover:opacity-90"
+                  >
+                    Review Subscription Tier
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setWorkspaceTab('assistant')}
+                    className="rounded-md border border-[var(--ramti-border)] bg-[var(--ramti-bg)] px-4 py-2.5 text-xs font-semibold text-[var(--ramti-text)] hover:border-[var(--ramti-primary)]"
+                  >
+                    Open RAMT AI Assistant
+                  </button>
+                </div>
+              </div>
+            )
+          ) : (
+            /* Dedicated RAMT AI Assistant Tab */
+            <div className="grid grid-cols-1 lg:grid-cols-12 rounded-xl border border-[var(--ramti-border)] bg-[var(--ramti-surface)] overflow-hidden min-h-[540px]">
+              {/* Left Rail: On-Screen Verification Summary + Escalation Panel */}
+              <aside className="lg:col-span-4 border-b lg:border-b-0 lg:border-r border-[var(--ramti-border)] p-5 space-y-5 bg-[var(--ramti-bg)]/60">
+                <div className="space-y-2">
+                  <div className="font-mono-nums text-[11px] font-semibold tracking-wider text-[var(--ramti-secondary)]">
+                    ON-SCREEN VERIFICATION STATUS
+                  </div>
+                  <div className="rounded-lg border border-[var(--ramti-border)] bg-[var(--ramti-surface)] p-3.5 space-y-1.5">
+                    <div className="text-xs font-semibold text-[var(--ramti-text)]">
+                      {verificationState.headline}
+                    </div>
+                    <p className="text-xs text-[var(--ramti-muted)] leading-relaxed">
+                      {verificationState.detail}
+                    </p>
+                    <div className="pt-1 font-mono-nums text-[11px] text-[var(--ramti-muted)] tabular-nums">
+                      Pricing Policy: Pending Management Approval
+                    </div>
+                  </div>
+                </div>
+
+                <div className="space-y-2 border-t border-[var(--ramti-border)] pt-4">
+                  <div className="font-mono-nums text-[11px] font-semibold tracking-wider text-[var(--ramti-muted)]">
+                    TIER ACCESS GUIDE
+                  </div>
+                  <div className="space-y-2 text-xs text-[var(--ramti-muted)]">
+                    <p>
+                      <strong className="text-[var(--ramti-text)]">Pro Software Member:</strong> Pro channels, prototype updates, at pangkalahatang gabay.
+                    </p>
+                    <p>
+                      <strong className="text-[var(--ramti-text)]">Workshop Patron:</strong> Full access kabilang Q&amp;A, direct troubleshooting, at priority updates.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="space-y-2 border-t border-[var(--ramti-border)] pt-4">
+                  <div className="font-mono-nums text-[11px] font-semibold tracking-wider text-[var(--ramti-muted)]">
+                    HANDS-ON PANEL ESCALATION
+                  </div>
+                  <ul className="space-y-1.5 text-xs text-[var(--ramti-muted)]">
+                    <li>
+                      <strong className="text-[var(--ramti-text)]">Ruben Llego</strong> — AutoElectro Lab Pro &amp; ECU Remapping
+                    </li>
+                    <li>
+                      <strong className="text-[var(--ramti-text)]">Sean Schultz (BMW Nerd)</strong> — BMW, Italian Supercars &amp; Electrical
+                    </li>
+                    <li>
+                      <strong className="text-[var(--ramti-text)]">Dan Ong (Mine Ong)</strong> — Co-owner, Strategic Investor &amp; Product Operations
+                    </li>
+                  </ul>
+                </div>
+              </aside>
+
+              {/* Right Pane: AI Assistant Conversation */}
+              <div className="lg:col-span-8 flex flex-col min-h-[460px]">
+                <div className="px-5 py-3.5 border-b border-[var(--ramti-border)]">
+                  <h3 className="font-display text-base font-semibold text-[var(--ramti-text)] flex items-center gap-2">
+                    <Bot className="h-4 w-4 text-[var(--ramti-secondary)]" />
+                    Official RAMT Community &amp; Pro Workspace AI Assistant
+                  </h3>
+                  <p className="text-xs text-[var(--ramti-muted)]">
+                    Magtanong sa Taglish o English tungkol sa RAMT software, prototype updates, o tamang panel routing.
+                  </p>
+                </div>
+
+                <div className="flex-1 overflow-y-auto p-5 space-y-4 max-h-[380px]">
+                  {assistantTurns.length === 0 ? (
+                    <div className="space-y-4 py-4">
+                      <p className="text-sm text-[var(--ramti-muted)] leading-relaxed">
+                        Kamusta, <strong className="text-[var(--ramti-text)]">{membership?.registeredDisplayName || user.displayName || 'Member'}</strong>! I am the official RAMT AI Assistant. Piliin ang isang starter question o mag-type ng tanong sa ibaba:
+                      </p>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        {AI_STARTER_PROMPTS.map((q) => (
+                          <button
+                            key={q}
+                            type="button"
+                            onClick={() => void askAssistantDirect(q)}
+                            className="text-left rounded-lg border border-[var(--ramti-border)] bg-[var(--ramti-bg)]/60 p-3 text-xs text-[var(--ramti-text)] hover:border-[var(--ramti-primary)] transition-colors"
+                          >
+                            {q}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  ) : (
+                    assistantTurns.map((turn) => (
+                      <div
+                        key={turn.id}
+                        className={`rounded-lg p-3.5 space-y-1 ${
+                          turn.role === 'assistant'
+                            ? 'border border-[var(--ramti-border)] bg-[var(--ramti-bg)]/70'
+                            : 'border border-[var(--ramti-primary)]/30 bg-[var(--ramti-primary)]/10 ml-6'
                         }`}
                       >
-                        <span className="truncate"># {ch.name}</span>
-                        {!allowed && <Lock className="h-3.5 w-3.5 shrink-0" />}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="p-4 space-y-4 flex-1 overflow-y-auto">
-                <div>
-                  <div className="text-[11px] font-mono-nums font-semibold tracking-wider text-[var(--ramti-secondary)] mb-2">
-                    ONLINE PANEL &amp; PIONEERS ({groupedRoster.leadershipAndPioneers.length})
-                  </div>
-                  {groupedRoster.leadershipAndPioneers.length === 0 ? (
-                    <p className="text-xs text-[var(--ramti-muted)]">
-                      No panel or pioneer specialists currently connected to live socket.
-                    </p>
-                  ) : (
-                    <ul className="space-y-2">
-                      {groupedRoster.leadershipAndPioneers.map((m) => (
-                        <li key={m.uid} className="flex items-start gap-2 text-xs">
-                          <span className="mt-1.5 h-2 w-2 rounded-full bg-emerald-400 shrink-0" />
-                          <div className="min-w-0">
-                            <div className="font-semibold text-[var(--ramti-text)] truncate">
-                              {m.registeredDisplayName}
-                            </div>
-                            <div className={`font-mono-nums text-[10px] ${roleTextTone(m.memberRole)}`}>
-                              {m.badgeLabel}
-                              {m.softwareProduct ? ` · ${m.softwareProduct}` : ''}
-                            </div>
-                          </div>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
-
-                <div className="pt-3 border-t border-[var(--ramti-border)]">
-                  <div className="text-[11px] font-mono-nums font-semibold tracking-wider text-[var(--ramti-muted)] mb-2">
-                    ONLINE SUBSCRIBERS ({groupedRoster.subscribersAndMembers.length})
-                  </div>
-                  {groupedRoster.subscribersAndMembers.length === 0 ? (
-                    <p className="text-xs text-[var(--ramti-muted)]">
-                      Waiting for other subscribers to join live room.
-                    </p>
-                  ) : (
-                    <ul className="space-y-2">
-                      {groupedRoster.subscribersAndMembers.map((m) => (
-                        <li key={m.uid} className="flex items-start gap-2 text-xs">
-                          <span className="mt-1.5 h-2 w-2 rounded-full bg-[#52A0FF] shrink-0" />
-                          <div className="min-w-0">
-                            <div className="font-medium text-[var(--ramti-text)] truncate">
-                              {m.registeredDisplayName}
-                            </div>
-                            <div className={`font-mono-nums text-[10px] ${roleTextTone(m.memberRole)}`}>
-                              {m.badgeLabel}
-                              {m.softwareProduct ? ` · ${m.softwareProduct}` : ''}
-                            </div>
-                          </div>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
-              </div>
-            </aside>
-
-            {/* Right Workspace: Message Feed & Composer */}
-            <div className="lg:col-span-8 flex flex-col min-h-[460px]">
-              <div className="px-5 py-3.5 border-b border-[var(--ramti-border)] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                <div>
-                  <h3 className="font-display text-base font-semibold text-[var(--ramti-text)]">
-                    # {activeChannel?.name || 'RAMTi Live Room'}
-                  </h3>
-                  {activeChannel?.description && (
-                    <p className="text-xs text-[var(--ramti-muted)]">{activeChannel.description}</p>
-                  )}
-                </div>
-              </div>
-
-              <div className="flex-1 overflow-y-auto p-5 space-y-4 max-h-[380px]">
-                {loadingHistory && visibleMessages.length === 0 ? (
-                  <div className="py-12 text-center text-xs text-[var(--ramti-muted)]">
-                    Loading conversation history…
-                  </div>
-                ) : visibleMessages.length === 0 ? (
-                  <div className="py-12 text-center text-sm text-[var(--ramti-muted)]">
-                    No messages posted in this channel yet. Start the discussion with your registered software question or feedback!
-                  </div>
-                ) : (
-                  visibleMessages.map((msg) => (
-                    <div key={msg.id} className="space-y-1">
-                      <div className="flex flex-wrap items-baseline gap-2 text-xs">
-                        <span className="font-semibold text-[var(--ramti-text)]">
-                          {msg.senderDisplayName}
-                        </span>
-                        <span className={`font-mono-nums text-[10px] font-semibold ${roleTextTone(msg.senderRole)}`}>
-                          {msg.senderBadge || getChatRoleLabel(msg.senderRole)}
-                        </span>
-                        {msg.softwareTag && (
-                          <span className="font-mono-nums text-[10px] text-[var(--ramti-muted)]">
-                            · {msg.softwareTag}
+                        <div className="flex items-center justify-between gap-2 text-[11px] font-mono-nums">
+                          <span className="font-semibold text-[var(--ramti-secondary)]">
+                            {turn.role === 'assistant'
+                              ? 'RAMT AI ASSISTANT'
+                              : (membership?.registeredDisplayName || user.displayName || 'YOU').toUpperCase()}
                           </span>
-                        )}
-                        <span className="font-mono-nums text-[10px] text-[var(--ramti-muted)] ml-auto">
-                          {formatTimestamp(msg.createdAt)}
-                        </span>
+                          <span className="text-[var(--ramti-muted)]">{turn.timestamp}</span>
+                        </div>
+                        <p className="text-sm text-[var(--ramti-text)] whitespace-pre-wrap leading-relaxed">
+                          {turn.content}
+                        </p>
                       </div>
-                      <p className="text-sm text-[var(--ramti-text)]/90 whitespace-pre-wrap leading-relaxed pl-0.5">
-                        {msg.body}
-                      </p>
+                    ))
+                  )}
+                  {assistantBusy && (
+                    <div className="text-xs font-mono-nums text-[var(--ramti-secondary)]">
+                      RAMT AI Assistant is verifying your tier and preparing guidance…
                     </div>
-                  ))
-                )}
-                <div ref={messagesEndRef} />
-              </div>
+                  )}
+                  <div ref={assistantEndRef} />
+                </div>
 
-              <form
-                onSubmit={(e) => void handleSendMessage(e)}
-                className="p-4 border-t border-[var(--ramti-border)] bg-[var(--ramti-bg)]/40 flex items-center gap-3"
-              >
-                <input
-                  value={composerText}
-                  onChange={(e) => setComposerText(e.target.value)}
-                  maxLength={2000}
-                  placeholder={`Message as ${membership?.registeredDisplayName || user.displayName || 'Member'}…`}
-                  className="flex-1 rounded-md border border-[var(--ramti-border)] bg-[var(--ramti-bg)] px-3.5 py-2.5 text-sm text-[var(--ramti-text)] focus:outline-none focus:border-[var(--ramti-primary)]"
-                />
-                <button
-                  type="submit"
-                  disabled={!composerText.trim() || sendingMsg}
-                  className="inline-flex items-center gap-1.5 rounded-md bg-[var(--ramti-primary)] px-4 py-2.5 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50"
+                <form
+                  onSubmit={handleAssistantSubmit}
+                  className="p-4 border-t border-[var(--ramti-border)] bg-[var(--ramti-bg)]/40 flex items-center gap-3"
                 >
-                  <Send className="h-3.5 w-3.5" />
-                  Send
-                </button>
-              </form>
+                  <input
+                    value={assistantInput}
+                    onChange={(e) => setAssistantInput(e.target.value)}
+                    maxLength={2000}
+                    placeholder="Ask in Taglish or English (e.g., How do I verify Pro Software access?)…"
+                    className="flex-1 rounded-md border border-[var(--ramti-border)] bg-[var(--ramti-bg)] px-3.5 py-2.5 text-sm text-[var(--ramti-text)] focus:outline-none focus:border-[var(--ramti-primary)]"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!assistantInput.trim() || assistantBusy}
+                    className="inline-flex items-center gap-1.5 rounded-md bg-[var(--ramti-primary)] px-4 py-2.5 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50"
+                  >
+                    <Send className="h-3.5 w-3.5" />
+                    Ask AI
+                  </button>
+                </form>
+              </div>
             </div>
+          )}
+        </section>
+      ) : (
+        <section className="rounded-xl border border-[var(--ramti-border)] bg-[var(--ramti-surface)] p-6 sm:p-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="space-y-1.5">
+            <div className="font-mono-nums text-xs font-semibold text-[var(--ramti-secondary)]">
+              SUBSCRIPTION &amp; AI WORKSPACE ACCESS
+            </div>
+            <h2 className="font-display text-lg font-bold text-[var(--ramti-text)]">
+              Sign in with Google to verify your subscription status or ask RAMT AI
+            </h2>
+            <p className="text-xs text-[var(--ramti-muted)]">
+              Signing in checks your real Firestore membership status on-screen without assuming or inventing paid access.
+            </p>
           </div>
+          <button
+            type="button"
+            disabled={signingIn}
+            onClick={() => void handleMemberGoogleSignIn()}
+            className="inline-flex items-center gap-2.5 rounded-md bg-[var(--ramti-primary)] px-4 py-2.5 text-xs font-semibold text-white hover:opacity-90 shrink-0"
+          >
+            {signingIn ? 'Signing in…' : 'Sign in to Verify'}
+          </button>
         </section>
       )}
 
-      {/* Panel Team & Pioneer Technician Specialists Directory */}
+      {/* Owners, Panel Team & Pioneer Technician Mentors Directory */}
       <section className="space-y-4">
         <div>
           <h2 className="font-display text-xl font-bold text-[var(--ramti-text)] flex items-center gap-2">
             <Wrench className="h-5 w-5 text-[var(--ramti-secondary)]" />
-            Owners, Panel Team &amp; Pioneer Technician Mentors
+            Leadership Panel &amp; Pioneer Technician Mentors
           </h2>
           <p className="mt-1 text-sm text-[var(--ramti-muted)]">
-            Subscribed members receive technical guidance from RAMTi Owners, Panel Leadership, and Pioneer Auto Electrical Specialists inside the Chat Hub.
+            Hands-on ECU calibration, AutoElectro Lab Pro diagnostics, and automotive electrical troubleshooting route directly to the RAMT leadership &amp; pioneer panel.
           </p>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
           {PANEL_DIRECTORY_PROFILES.map((person) => {
             const isOnlineNow = onlineRoster.some(
               (r) =>
-                r.memberRole === person.role ||
-                r.registeredDisplayName.toLowerCase().includes(person.name.toLowerCase()),
+                r.registeredDisplayName.toLowerCase().includes(person.name.split(' ')[0].toLowerCase()),
             );
             return (
               <div
@@ -768,15 +1237,14 @@ export const ChatHubPage: React.FC = () => {
                 className="rounded-xl border border-[var(--ramti-border)] bg-[var(--ramti-surface)] p-5 space-y-2.5"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className={`font-mono-nums text-[11px] font-semibold ${roleTextTone(person.role)}`}>
+                  <span className={`font-mono-nums text-[10px] font-semibold ${roleTextTone(person.role)}`}>
                     {person.roleLabel}
                   </span>
-                  <span className="inline-flex items-center gap-1.5 font-mono-nums text-[11px] text-[var(--ramti-muted)]">
-                    <span className={`h-2 w-2 rounded-full ${isOnlineNow ? 'bg-emerald-400' : 'bg-slate-600'}`} />
-                    {isOnlineNow ? 'Online Now' : 'Directory'}
+                  <span className="font-mono-nums text-[10px] text-[var(--ramti-muted)]">
+                    {isOnlineNow ? 'Online Now' : 'Panel'}
                   </span>
                 </div>
-                <h3 className="font-display text-lg font-bold text-[var(--ramti-text)]">
+                <h3 className="font-display text-base font-bold text-[var(--ramti-text)]">
                   {person.name}
                 </h3>
                 <p className="text-xs text-[var(--ramti-muted)] leading-relaxed">{person.specialty}</p>
@@ -786,15 +1254,15 @@ export const ChatHubPage: React.FC = () => {
         </div>
       </section>
 
-      {/* Subscription & Contribution Plans */}
-      <section className="space-y-5">
-        <div className="max-w-3xl">
+      {/* Subscription Tiers & Management Approval Pricing */}
+      <section ref={plansSectionRef} className="space-y-5">
+        <div className="max-w-3xl space-y-1.5">
           <h2 className="font-display text-2xl font-bold text-[var(--ramti-text)] flex items-center gap-2">
             <Crown className="h-5 w-5 text-amber-400" />
-            Subscription Tiers &amp; Free-Access Prototype Updates
+            Subscription Tiers &amp; On-Screen Verification
           </h2>
-          <p className="mt-1 text-sm text-[var(--ramti-muted)]">
-            Choose a supporter contribution or Pro Software subscription tier to unlock live Chat Hub access under your registered software or donator name, get pioneer guidance, and stay updated on Free Tiers &amp; Early Prototypes.
+          <p className="text-sm text-[var(--ramti-muted)]">
+            Pricing for paid workspace tiers is currently <strong className="text-[var(--ramti-text)]">Pending Management Approval</strong>. Submit your registered software name or license reference on screen for Panel verification—no unauthorized charges are processed.
           </p>
         </div>
 
@@ -810,16 +1278,23 @@ export const ChatHubPage: React.FC = () => {
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5">
             {plans.map((plan) => {
-              const isCurrent = membership?.planKey === plan.tierKey && membership.status === 'active';
-              const priceText = formatCurrencyCents(plan.amountCents, plan.currency);
+              const isCurrentActive = membership?.planKey === plan.tierKey && membership.status === 'active';
+              const isCurrentPending = membership?.planKey === plan.tierKey && membership.status === 'pending';
+              const pendingPricing = isPricingPending(plan);
+              const priceText = pendingPricing
+                ? 'Pending Approval'
+                : formatCurrencyCents(plan.amountCents, plan.currency);
               const suffix =
-                plan.billingInterval === 'monthly'
-                  ? '/month'
-                  : plan.billingInterval === 'yearly'
-                    ? '/year'
-                    : plan.billingInterval === 'one_time'
-                      ? 'one-time'
-                      : '';
+                !pendingPricing && plan.amountCents > 0
+                  ? plan.billingInterval === 'monthly'
+                    ? '/month'
+                    : plan.billingInterval === 'yearly'
+                      ? '/year'
+                      : plan.billingInterval === 'one_time'
+                        ? 'one-time'
+                        : ''
+                  : '';
+
               return (
                 <div
                   key={plan.id}
@@ -834,9 +1309,14 @@ export const ChatHubPage: React.FC = () => {
                       <span className="font-mono-nums text-[11px] font-semibold text-[var(--ramti-secondary)]">
                         {plan.badgeLabel || plan.tierKey.toUpperCase()}
                       </span>
-                      {isCurrent && (
+                      {isCurrentActive && (
                         <span className="font-mono-nums text-[10px] font-semibold text-emerald-400">
-                          ACTIVE PLAN
+                          ACTIVE
+                        </span>
+                      )}
+                      {isCurrentPending && (
+                        <span className="font-mono-nums text-[10px] font-semibold text-amber-400">
+                          PENDING REVIEW
                         </span>
                       )}
                     </div>
@@ -845,13 +1325,24 @@ export const ChatHubPage: React.FC = () => {
                         {plan.name}
                       </h3>
                       <div className="mt-1 flex items-baseline gap-1.5">
-                        <span className="font-display text-2xl font-bold text-[var(--ramti-text)]">
+                        <span
+                          className={`font-display font-bold ${
+                            pendingPricing
+                              ? 'text-base text-amber-300'
+                              : 'text-2xl text-[var(--ramti-text)]'
+                          }`}
+                        >
                           {priceText}
                         </span>
                         {suffix && (
                           <span className="text-xs text-[var(--ramti-muted)]">{suffix}</span>
                         )}
                       </div>
+                      {pendingPricing && (
+                        <div className="mt-0.5 text-[11px] font-mono-nums text-[var(--ramti-muted)]">
+                          Undecided · Pending Management Approval
+                        </div>
+                      )}
                     </div>
                     {plan.tagline && (
                       <p className="text-xs text-[var(--ramti-muted)] leading-relaxed">
@@ -874,23 +1365,25 @@ export const ChatHubPage: React.FC = () => {
                       onClick={() => void handleMemberGoogleSignIn()}
                       className="w-full rounded-md border border-[var(--ramti-border)] bg-[var(--ramti-bg)] px-4 py-2 text-xs font-semibold text-[var(--ramti-text)] hover:border-[var(--ramti-primary)] transition-colors"
                     >
-                      Sign in with Google to Select
+                      Sign in with Google to Verify
                     </button>
                   ) : (
                     <button
                       type="button"
-                      onClick={() => openSubscribeModal(plan)}
+                      onClick={() => openVerifyModal(plan)}
                       className={`w-full rounded-md px-4 py-2.5 text-xs font-semibold transition-opacity hover:opacity-90 ${
                         plan.unlocksChatHub
                           ? 'bg-[var(--ramti-primary)] text-white'
                           : 'border border-[var(--ramti-border)] bg-[var(--ramti-bg)] text-[var(--ramti-text)]'
                       }`}
                     >
-                      {isCurrent
+                      {isCurrentActive
                         ? 'Update Name / Preferences'
-                        : plan.unlocksChatHub
-                          ? `Activate ${priceText}`
-                          : 'Register Free-Tier Alerts'}
+                        : isCurrentPending
+                          ? 'Update Pending Submission'
+                          : plan.unlocksChatHub
+                            ? 'Submit Tier Verification'
+                            : 'Register Free-Tier Alerts'}
                     </button>
                   )}
                 </div>
@@ -900,29 +1393,29 @@ export const ChatHubPage: React.FC = () => {
         )}
       </section>
 
-      {/* Subscription Checkout & Software Name Binding Modal */}
-      {checkoutPlan && user && (
+      {/* On-Screen Subscription & Registered Software Verification Modal */}
+      {verifyPlan && user && (
         <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
           <div className="w-full max-w-lg rounded-xl border border-[var(--ramti-border)] bg-[var(--ramti-surface)] p-6 space-y-5">
             <div className="flex items-start justify-between gap-3">
               <div>
                 <div className="font-mono-nums text-[11px] font-semibold text-[var(--ramti-secondary)]">
-                  SUBSCRIPTION &amp; REGISTERED NAME
+                  ON-SCREEN SUBSCRIPTION VERIFICATION
                 </div>
                 <h3 className="font-display text-xl font-bold text-[var(--ramti-text)] mt-0.5">
-                  {checkoutPlan.name}
+                  {verifyPlan.name}
                 </h3>
               </div>
               <button
                 type="button"
-                onClick={() => setCheckoutPlan(null)}
+                onClick={() => setVerifyPlan(null)}
                 className="text-[var(--ramti-muted)] hover:text-white"
               >
                 <X className="h-5 w-5" />
               </button>
             </div>
 
-            <form onSubmit={(e) => void handleCheckoutSubmit(e)} className="space-y-4">
+            <form onSubmit={(e) => void handleVerificationSubmit(e)} className="space-y-4">
               <div>
                 <label className="block text-xs font-medium text-[var(--ramti-muted)] mb-1">
                   Registered Software or Subscriber Display Name *
@@ -940,7 +1433,7 @@ export const ChatHubPage: React.FC = () => {
 
               <div>
                 <label className="block text-xs font-medium text-[var(--ramti-muted)] mb-1">
-                  Associated RAMTi Software / Contribution
+                  Associated RAMTi Software / Track
                 </label>
                 <select
                   value={softwareProduct}
@@ -955,10 +1448,10 @@ export const ChatHubPage: React.FC = () => {
                 </select>
               </div>
 
-              {checkoutPlan.tierKey === 'pro_software' || checkoutPlan.tierKey === 'workshop_sponsor' ? (
+              {verifyPlan.tierKey === 'pro_software' || verifyPlan.tierKey === 'workshop_sponsor' ? (
                 <div>
                   <label className="block text-xs font-medium text-[var(--ramti-muted)] mb-1">
-                    Software License Reference (Optional)
+                    Software License / Verification Reference (Optional)
                   </label>
                   <input
                     maxLength={80}
@@ -969,22 +1462,6 @@ export const ChatHubPage: React.FC = () => {
                   />
                 </div>
               ) : null}
-
-              {checkoutPlan.tierKey === 'supporter' && (
-                <div>
-                  <label className="block text-xs font-medium text-[var(--ramti-muted)] mb-1">
-                    Contribution Amount ({checkoutPlan.currency}, min $5)
-                  </label>
-                  <input
-                    type="number"
-                    min={5}
-                    max={5000}
-                    value={customSupportUsd}
-                    onChange={(e) => setCustomSupportUsd(e.target.value)}
-                    className="w-full rounded-md border border-[var(--ramti-border)] bg-[var(--ramti-bg)] px-3 py-2 text-sm text-[var(--ramti-text)] font-mono-nums"
-                  />
-                </div>
-              )}
 
               <label className="flex items-start gap-2.5 text-xs text-[var(--ramti-text)] cursor-pointer">
                 <input
@@ -998,36 +1475,109 @@ export const ChatHubPage: React.FC = () => {
                 </span>
               </label>
 
-              <div className="rounded-lg border border-[var(--ramti-border)] bg-[var(--ramti-bg)]/70 p-3 text-xs text-[var(--ramti-muted)] flex items-center justify-between">
-                <span>Selected Tier Total</span>
-                <span className="font-mono-nums text-sm font-bold text-[var(--ramti-text)]">
-                  {checkoutPlan.tierKey === 'supporter'
-                    ? `$${Math.max(5, Number(customSupportUsd) || 15)}`
-                    : formatCurrencyCents(checkoutPlan.amountCents, checkoutPlan.currency)}
-                </span>
+              <div className="rounded-lg border border-[var(--ramti-border)] bg-[var(--ramti-bg)]/70 p-3 text-xs text-[var(--ramti-muted)] space-y-1">
+                <div className="flex items-center justify-between">
+                  <span>Pricing Status</span>
+                  <span className="font-mono-nums font-semibold text-amber-300">
+                    {isPricingPending(verifyPlan)
+                      ? 'Pending Management Approval'
+                      : formatCurrencyCents(verifyPlan.amountCents, verifyPlan.currency)}
+                  </span>
+                </div>
+                {verifyPlan.tierKey !== 'free_updates' && !isSuperAdmin && (
+                  <p className="text-[11px] leading-snug">
+                    Submitting places your account in <strong className="text-[var(--ramti-text)]">Pending Review</strong> until Ruben Llego or Panel Management verifies your license or patron status.
+                  </p>
+                )}
               </div>
 
               <div className="flex justify-end gap-3 pt-2">
                 <button
                   type="button"
-                  onClick={() => setCheckoutPlan(null)}
+                  onClick={() => setVerifyPlan(null)}
                   className="rounded-md border border-[var(--ramti-border)] bg-[var(--ramti-bg)] px-4 py-2 text-xs text-[var(--ramti-text)]"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  disabled={submittingCheckout || registeredName.trim().length < 2}
+                  disabled={submittingVerify || registeredName.trim().length < 2}
                   className="inline-flex items-center gap-2 rounded-md bg-[var(--ramti-primary)] px-5 py-2 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50"
                 >
                   <ShieldCheck className="h-3.5 w-3.5" />
-                  {submittingCheckout ? 'Verifying…' : 'Confirm & Activate'}
+                  {submittingVerify ? 'Submitting…' : 'Submit for Review'}
                 </button>
               </div>
             </form>
           </div>
         </div>
       )}
+
+      {/* Movable Floating Message Button */}
+      <DraggableFloatingMessageButton
+        onClick={() => {
+          setWorkspaceTab('assistant');
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }}
+      />
+    </div>
+  );
+};
+
+const DraggableFloatingMessageButton: React.FC<{ onClick: () => void }> = ({ onClick }) => {
+  const [position, setPosition] = useState({
+    x: typeof window !== 'undefined' ? window.innerWidth - 80 : 300,
+    y: typeof window !== 'undefined' ? window.innerHeight - 120 : 400,
+  });
+  const [dragging, setDragging] = useState(false);
+  const dragOffset = useRef({ x: 0, y: 0 });
+
+  const handlePointerDown = (e: React.PointerEvent) => {
+    e.preventDefault();
+    setDragging(true);
+    dragOffset.current = {
+      x: e.clientX - position.x,
+      y: e.clientY - position.y,
+    };
+    try {
+      (e.target as HTMLElement).setPointerCapture(e.pointerId);
+    } catch {}
+  };
+
+  const handlePointerMove = (e: React.PointerEvent) => {
+    if (!dragging) return;
+    const newX = Math.max(16, Math.min(window.innerWidth - 70, e.clientX - dragOffset.current.x));
+    const newY = Math.max(16, Math.min(window.innerHeight - 70, e.clientY - dragOffset.current.y));
+    setPosition({ x: newX, y: newY });
+  };
+
+  const handlePointerUp = (e: React.PointerEvent) => {
+    if (dragging) {
+      setDragging(false);
+      try {
+        (e.target as HTMLElement).releasePointerCapture(e.pointerId);
+      } catch {}
+    }
+  };
+
+  return (
+    <div
+      style={{ left: `${position.x}px`, top: `${position.y}px` }}
+      className="fixed z-50 cursor-grab active:cursor-grabbing touch-none select-none"
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerUp}
+      onClick={() => {
+        if (!dragging) onClick();
+      }}
+      title="Hold press and drag to move · Click to open AI Chat Assistant"
+    >
+      <div className="relative group flex items-center justify-center h-14 w-14 rounded-full bg-gradient-to-r from-[var(--ramti-primary)] to-[var(--ramti-secondary)] text-white shadow-2xl shadow-[var(--ramti-primary)]/40 hover:scale-105 transition-transform">
+        <MessageSquare className="h-6 w-6" />
+        <span className="absolute -top-1 -right-1 flex h-4 w-4 items-center justify-center rounded-full bg-emerald-500 text-[9px] font-bold text-white ring-2 ring-[var(--ramti-bg)]">
+          AI
+        </span>
+      </div>
     </div>
   );
 };

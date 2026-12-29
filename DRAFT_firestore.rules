@@ -22,6 +22,13 @@ service cloud.firestore {
     function isOptList(data, key, maxLen) {
       return !(key in data) || (data[key] is list && data[key].size() <= maxLen);
     }
+    function isOptStringList(data, key, maxLen) {
+      return !(key in data) || (
+        data[key] is list &&
+        data[key].size() <= maxLen &&
+        (data[key].size() == 0 || data[key][0] is string)
+      );
+    }
     function isOptInt(data, key) {
       return !(key in data) || data[key] is int;
     }
@@ -39,6 +46,37 @@ service cloud.firestore {
         request.auth.token.email == 'dropproject0001@gmail.com' ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
+    }
+    function hasActiveSubDoc() {
+      return isVerified()
+        && exists(/databases/$(database)/documents/member_subscriptions/$(request.auth.uid))
+        && get(/databases/$(database)/documents/member_subscriptions/$(request.auth.uid)).data.status == 'active';
+    }
+    function hasChatOrTeamSub() {
+      return hasActiveSubDoc()
+        && (
+          get(/databases/$(database)/documents/member_subscriptions/$(request.auth.uid)).data.chatEnabled == true ||
+          get(/databases/$(database)/documents/member_subscriptions/$(request.auth.uid)).data.memberRole in ['owner', 'team_panel', 'pioneer_technician']
+        );
+    }
+    function isProOrTeamSub() {
+      return hasActiveSubDoc()
+        && get(/databases/$(database)/documents/member_subscriptions/$(request.auth.uid)).data.memberRole in ['owner', 'team_panel', 'pioneer_technician', 'pro_member'];
+    }
+    function isTeamMemberSub() {
+      return hasActiveSubDoc()
+        && get(/databases/$(database)/documents/member_subscriptions/$(request.auth.uid)).data.memberRole in ['owner', 'team_panel', 'pioneer_technician'];
+    }
+    function canReadProjectVisibility(vis, ownerUid) {
+      return isSuperAdmin()
+        || (isVerified() && ownerUid == request.auth.uid)
+        || (vis == 'public' && isVerified())
+        || (vis == 'member' && hasChatOrTeamSub())
+        || (vis == 'pro_member' && isProOrTeamSub())
+        || (vis == 'internal' && isTeamMemberSub());
+    }
+    function isValidVisibilityTier(v) {
+      return v in ['public', 'member', 'pro_member', 'internal', 'restricted'];
     }
 
     // ─── Validation Blueprints ───────────────────────────────────────
@@ -96,7 +134,7 @@ service cloud.firestore {
 
     function isValidProject(d) {
       return d.keys().hasAll(['title', 'slug', 'shortDescription', 'categoryId', 'categoryName', 'developmentStatus', 'publicationStatus', 'featured', 'innovationHighlight', 'order', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'])
-        && d.keys().hasOnly(['title', 'slug', 'tagline', 'shortDescription', 'fullDescription', 'categoryId', 'categoryName', 'developmentStatus', 'publicationStatus', 'featured', 'innovationHighlight', 'versionLabel', 'year', 'logoUrl', 'bannerUrl', 'thumbnailUrl', 'objectives', 'features', 'specs', 'milestones', 'videos', 'internalNotes', 'order', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['title', 'slug', 'tagline', 'shortDescription', 'fullDescription', 'categoryId', 'categoryName', 'developmentStatus', 'publicationStatus', 'featured', 'innovationHighlight', 'versionLabel', 'year', 'logoUrl', 'bannerUrl', 'thumbnailUrl', 'objectives', 'features', 'specs', 'milestones', 'videos', 'ownerName', 'authorizedEmails', 'internalNotes', 'order', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'])
         && d.title is string && d.title.size() >= 1 && d.title.size() <= 140
         && isSlug(d.slug)
         && isOptString(d, 'tagline', 200)
@@ -118,6 +156,8 @@ service cloud.firestore {
         && isOptList(d, 'specs', 30)
         && isOptList(d, 'milestones', 30)
         && isOptList(d, 'videos', 8)
+        && isOptString(d, 'ownerName', 120)
+        && isOptStringList(d, 'authorizedEmails', 50)
         && isOptString(d, 'internalNotes', 3000)
         && d.order is int && d.order >= 0 && d.order <= 10000
         && d.createdBy is string && d.createdBy.size() <= 128
@@ -291,6 +331,317 @@ service cloud.firestore {
         && d.createdBy is string && d.createdBy.size() <= 128
         && d.updatedBy is string && d.updatedBy.size() <= 128
         && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidVisualConfig(d, configId) {
+      return d.keys().hasAll(['schemaVersion', 'status', 'label', 'revisionNumber', 'configJson', 'updatedBy', 'updatedAt'])
+        && d.keys().hasOnly(['schemaVersion', 'status', 'label', 'revisionNumber', 'configJson', 'updatedBy', 'updatedAt', 'publishedAt'])
+        && d.schemaVersion is int && d.schemaVersion >= 1 && d.schemaVersion <= 10
+        && d.status == configId
+        && d.status in ['draft', 'published']
+        && d.label is string && d.label.size() >= 1 && d.label.size() <= 120
+        && d.revisionNumber is int && d.revisionNumber >= 0 && d.revisionNumber <= 100000
+        && d.configJson is string && d.configJson.size() >= 2 && d.configJson.size() <= 80000
+        && d.updatedBy is string && d.updatedBy.size() <= 128
+        && d.updatedAt is timestamp
+        && (!('publishedAt' in d) || d.publishedAt is timestamp);
+    }
+
+    function isValidVisualRevision(d) {
+      return d.keys().hasAll(['revisionNumber', 'label', 'summary', 'configJson', 'publishedBy', 'publishedByEmail', 'createdAt'])
+        && d.keys().hasOnly(['revisionNumber', 'label', 'summary', 'configJson', 'publishedBy', 'publishedByEmail', 'createdAt'])
+        && d.revisionNumber is int && d.revisionNumber >= 1 && d.revisionNumber <= 100000
+        && d.label is string && d.label.size() >= 1 && d.label.size() <= 120
+        && d.summary is string && d.summary.size() <= 300
+        && d.configJson is string && d.configJson.size() >= 2 && d.configJson.size() <= 80000
+        && d.publishedBy is string && d.publishedBy.size() <= 128
+        && isValidEmail(d.publishedByEmail)
+        && d.createdAt is timestamp;
+    }
+
+    function isValidAiUpdateRecord(d) {
+      return d.keys().hasAll(['fingerprint', 'title', 'targetProjectId', 'targetProjectTitle', 'targetEntityType', 'sourceType', 'responsibleTier', 'classification', 'approvalStatus', 'scopeCheck', 'summary', 'proposedPatchJson', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['fingerprint', 'title', 'targetProjectId', 'targetProjectTitle', 'targetEntityType', 'targetEntityId', 'sourceType', 'sourceRef', 'responsibleTier', 'classification', 'approvalStatus', 'scopeCheck', 'summary', 'rationale', 'originalSnapshotJson', 'proposedPatchJson', 'errorDetails', 'stagedDraftId', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'])
+        && d.fingerprint is string && d.fingerprint.size() >= 4 && d.fingerprint.size() <= 160
+        && d.title is string && d.title.size() >= 1 && d.title.size() <= 180
+        && d.targetProjectId is string && d.targetProjectId.size() >= 1 && d.targetProjectId.size() <= 128 && d.targetProjectId.matches('^[a-zA-Z0-9_\\-]+$')
+        && d.targetProjectTitle is string && d.targetProjectTitle.size() <= 140
+        && d.targetEntityType in ['project', 'update', 'announcement', 'document']
+        && isOptString(d, 'targetEntityId', 128)
+        && d.sourceType in ['firestore_audit', 'google_drive', 'owner_notes']
+        && isOptString(d, 'sourceRef', 240)
+        && d.responsibleTier in ['tier_1_monitor', 'tier_2_organizer', 'tier_3_implementer']
+        && d.classification in ['VERIFIED', 'PENDING_VALIDATION', 'DUPLICATE', 'CONFLICTING', 'REQUIRES_APPROVAL', 'SUCCESSFULLY_IMPLEMENTED', 'FAILED']
+        && d.approvalStatus in ['not_required', 'pending', 'approved', 'rejected', 'rolled_back']
+        && d.scopeCheck in ['routine_content', 'protected_scope_blocked']
+        && d.summary is string && d.summary.size() <= 500
+        && isOptString(d, 'rationale', 1000)
+        && isOptString(d, 'originalSnapshotJson', 20000)
+        && d.proposedPatchJson is string && d.proposedPatchJson.size() >= 2 && d.proposedPatchJson.size() <= 20000
+        && isOptString(d, 'errorDetails', 1000)
+        && isOptString(d, 'stagedDraftId', 128)
+        && d.createdBy is string && d.createdBy.size() <= 128
+        && d.updatedBy is string && d.updatedBy.size() <= 128
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidSubscriptionPlan(d) {
+      return d.keys().hasAll(['name', 'slug', 'tierKey', 'amountCents', 'currency', 'billingInterval', 'unlocksChatHub', 'unlocksPrototypes', 'unlocksPioneerGuidance', 'order', 'active', 'updatedBy', 'updatedAt'])
+        && d.keys().hasOnly(['name', 'slug', 'tierKey', 'amountCents', 'currency', 'billingInterval', 'pricingStatus', 'tagline', 'perks', 'unlocksChatHub', 'unlocksPrototypes', 'unlocksPioneerGuidance', 'badgeLabel', 'order', 'active', 'updatedBy', 'updatedAt'])
+        && d.name is string && d.name.size() >= 1 && d.name.size() <= 100
+        && isSlug(d.slug)
+        && d.tierKey in ['free_updates', 'supporter', 'pro_software', 'workshop_sponsor']
+        && d.amountCents is int && d.amountCents >= 0 && d.amountCents <= 10000000
+        && d.currency in ['USD', 'PHP']
+        && d.billingInterval in ['free', 'monthly', 'yearly', 'one_time']
+        && (!('pricingStatus' in d) || d.pricingStatus in ['pending_approval', 'approved'])
+        && isOptString(d, 'tagline', 240)
+        && isOptList(d, 'perks', 12)
+        && d.unlocksChatHub is bool
+        && d.unlocksPrototypes is bool
+        && d.unlocksPioneerGuidance is bool
+        && isOptString(d, 'badgeLabel', 60)
+        && d.order is int && d.order >= 0 && d.order <= 1000
+        && d.active is bool
+        && d.updatedBy is string && d.updatedBy.size() <= 128
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidMemberSubscription(d) {
+      return d.keys().hasAll(['uid', 'email', 'registeredDisplayName', 'planKey', 'memberRole', 'status', 'amountPaidCents', 'currency', 'chatEnabled', 'prototypeAccess', 'freeTierUpdatesOptIn', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['uid', 'email', 'registeredDisplayName', 'softwareProduct', 'softwareLicenseRef', 'specialty', 'planKey', 'memberRole', 'status', 'amountPaidCents', 'currency', 'chatEnabled', 'prototypeAccess', 'freeTierUpdatesOptIn', 'receiptRef', 'createdAt', 'updatedAt'])
+        && isValidId(d.uid)
+        && isValidEmail(d.email)
+        && d.registeredDisplayName is string && d.registeredDisplayName.size() >= 2 && d.registeredDisplayName.size() <= 80
+        && isOptString(d, 'softwareProduct', 120)
+        && isOptString(d, 'softwareLicenseRef', 80)
+        && isOptString(d, 'specialty', 140)
+        && d.planKey in ['free_updates', 'supporter', 'pro_software', 'workshop_sponsor']
+        && d.memberRole in ['owner', 'team_panel', 'pioneer_technician', 'pro_member', 'donator', 'subscriber', 'member']
+        && d.status in ['active', 'pending', 'suspended']
+        && d.amountPaidCents is int && d.amountPaidCents >= 0 && d.amountPaidCents <= 10000000
+        && d.currency in ['USD', 'PHP']
+        && d.chatEnabled is bool
+        && d.prototypeAccess is bool
+        && d.freeTierUpdatesOptIn is bool
+        && isOptString(d, 'receiptRef', 128)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidChatChannel(d) {
+      return d.keys().hasAll(['slug', 'name', 'accessLevel', 'order', 'createdBy', 'updatedAt'])
+        && d.keys().hasOnly(['slug', 'name', 'description', 'accessLevel', 'order', 'createdBy', 'updatedAt'])
+        && isSlug(d.slug)
+        && d.name is string && d.name.size() >= 1 && d.name.size() <= 100
+        && isOptString(d, 'description', 300)
+        && d.accessLevel in ['all_subscribers', 'pro_and_donators', 'team_and_pioneers']
+        && d.order is int && d.order >= 0 && d.order <= 1000
+        && d.createdBy is string && d.createdBy.size() <= 128
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidChatMessage(d) {
+      return d.keys().hasAll(['channelId', 'senderUid', 'senderDisplayName', 'senderRole', 'body', 'createdAt'])
+        && d.keys().hasOnly(['channelId', 'senderUid', 'senderDisplayName', 'senderRole', 'senderBadge', 'softwareTag', 'body', 'createdAt'])
+        && isValidId(d.channelId)
+        && d.senderUid is string && d.senderUid.size() >= 1 && d.senderUid.size() <= 128
+        && d.senderDisplayName is string && d.senderDisplayName.size() >= 1 && d.senderDisplayName.size() <= 80
+        && d.senderRole in ['owner', 'team_panel', 'pioneer_technician', 'pro_member', 'donator', 'subscriber', 'member', 'ai_assistant']
+        && isOptString(d, 'senderBadge', 60)
+        && isOptString(d, 'softwareTag', 100)
+        && d.body is string && d.body.size() >= 1 && d.body.size() <= 2000
+        && d.createdAt is timestamp;
+    }
+
+    function isValidProjectFile(d) {
+      return d.keys().hasAll(['fileId', 'originalFilename', 'fileType', 'fileSize', 'uploadedAt', 'uploaderId', 'uploaderName', 'projectId', 'category', 'storageProvider', 'storageRef', 'checksumSha256', 'versionNumber', 'versionId', 'classificationStatus', 'confidenceScore', 'visibility', 'isBinaryProtected', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['fileId', 'originalFilename', 'suggestedTitle', 'fileExtension', 'fileType', 'fileSize', 'uploadedAt', 'uploaderId', 'uploaderName', 'projectId', 'projectTitle', 'category', 'storageProvider', 'storageRef', 'driveFileId', 'driveFolderId', 'checksumSha256', 'versionNumber', 'versionId', 'classificationStatus', 'confidenceScore', 'aiDescription', 'aiRationale', 'aiExtractedVersion', 'duplicateOfFileId', 'visibility', 'isBinaryProtected', 'albumEntryId', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'])
+        && isValidId(d.fileId)
+        && d.originalFilename is string && d.originalFilename.size() >= 1 && d.originalFilename.size() <= 260
+        && isOptString(d, 'suggestedTitle', 260)
+        && isOptString(d, 'fileExtension', 24)
+        && d.fileType is string && d.fileType.size() >= 1 && d.fileType.size() <= 120
+        && d.fileSize is int && d.fileSize >= 0 && d.fileSize <= 2000000000
+        && d.uploadedAt is timestamp
+        && isValidId(d.uploaderId)
+        && d.uploaderName is string && d.uploaderName.size() >= 1 && d.uploaderName.size() <= 120
+        && isValidId(d.projectId)
+        && isOptString(d, 'projectTitle', 140)
+        && d.category in ['firmware', 'binary_ecu', 'diagnostics', 'documentation', 'media_screenshot', 'media_video', 'software_build', 'archive', 'general']
+        && d.storageProvider in ['google_drive', 'external_ref']
+        && d.storageRef is string && d.storageRef.size() >= 1 && d.storageRef.size() <= 1000
+        && isOptString(d, 'driveFileId', 160)
+        && isOptString(d, 'driveFolderId', 160)
+        && d.checksumSha256 is string && d.checksumSha256.size() == 64 && d.checksumSha256.matches('^[a-f0-9]{64}$')
+        && d.versionNumber is int && d.versionNumber >= 1 && d.versionNumber <= 100000
+        && isValidId(d.versionId)
+        && d.classificationStatus in ['auto_attached', 'pending_admin', 'approved', 'rejected', 'queued_ai']
+        && d.confidenceScore is int && d.confidenceScore >= 0 && d.confidenceScore <= 100
+        && isOptString(d, 'aiDescription', 1000)
+        && isOptString(d, 'aiRationale', 800)
+        && isOptString(d, 'aiExtractedVersion', 60)
+        && isOptString(d, 'duplicateOfFileId', 128)
+        && isValidVisibilityTier(d.visibility)
+        && d.isBinaryProtected is bool
+        && isOptString(d, 'albumEntryId', 128)
+        && isValidId(d.createdBy)
+        && isValidId(d.updatedBy)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidProjectFileVersion(d) {
+      return d.keys().hasAll(['fileId', 'projectId', 'versionNumber', 'originalFilename', 'fileSize', 'checksumSha256', 'storageProvider', 'storageRef', 'uploadedBy', 'uploaderName', 'createdAt'])
+        && d.keys().hasOnly(['fileId', 'projectId', 'versionNumber', 'originalFilename', 'fileSize', 'checksumSha256', 'storageProvider', 'storageRef', 'driveFileId', 'uploadedBy', 'uploaderName', 'changeSummary', 'createdAt'])
+        && isValidId(d.fileId)
+        && isValidId(d.projectId)
+        && d.versionNumber is int && d.versionNumber >= 1 && d.versionNumber <= 100000
+        && d.originalFilename is string && d.originalFilename.size() >= 1 && d.originalFilename.size() <= 260
+        && d.fileSize is int && d.fileSize >= 0 && d.fileSize <= 2000000000
+        && d.checksumSha256 is string && d.checksumSha256.size() == 64 && d.checksumSha256.matches('^[a-f0-9]{64}$')
+        && d.storageProvider in ['google_drive', 'external_ref']
+        && d.storageRef is string && d.storageRef.size() >= 1 && d.storageRef.size() <= 1000
+        && isOptString(d, 'driveFileId', 160)
+        && isValidId(d.uploadedBy)
+        && d.uploaderName is string && d.uploaderName.size() >= 1 && d.uploaderName.size() <= 120
+        && isOptString(d, 'changeSummary', 600)
+        && d.createdAt is timestamp;
+    }
+
+    function isValidProjectAlbumEntry(d) {
+      return d.keys().hasAll(['projectId', 'title', 'mediaType', 'developmentStage', 'visibility', 'publicationStatus', 'uploadedBy', 'uploadedByName', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['projectId', 'projectTitle', 'title', 'description', 'mediaType', 'previewUrl', 'storageRef', 'relatedFileIds', 'projectVersion', 'developmentStage', 'visibility', 'publicationStatus', 'uploadedBy', 'uploadedByName', 'approvedBy', 'createdAt', 'updatedAt'])
+        && isValidId(d.projectId)
+        && isOptString(d, 'projectTitle', 140)
+        && d.title is string && d.title.size() >= 1 && d.title.size() <= 180
+        && isOptString(d, 'description', 2000)
+        && d.mediaType in ['image', 'screenshot', 'video', 'pdf', 'doc', 'milestone']
+        && isOptString(d, 'previewUrl', 1000)
+        && isOptString(d, 'storageRef', 1000)
+        && isOptStringList(d, 'relatedFileIds', 12)
+        && isOptString(d, 'projectVersion', 60)
+        && d.developmentStage in ['Concept', 'In Development', 'Prototype', 'Release Candidate', 'Production', 'Maintenance']
+        && isValidVisibilityTier(d.visibility)
+        && d.publicationStatus in ['draft', 'published', 'archived']
+        && isValidId(d.uploadedBy)
+        && d.uploadedByName is string && d.uploadedByName.size() >= 1 && d.uploadedByName.size() <= 120
+        && isOptString(d, 'approvedBy', 128)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidProjectTimelineEvent(d) {
+      return d.keys().hasAll(['projectId', 'eventType', 'title', 'actorId', 'actorName', 'visibility', 'createdAt'])
+        && d.keys().hasOnly(['projectId', 'eventType', 'title', 'description', 'actorId', 'actorName', 'relatedFileId', 'relatedAlbumEntryId', 'versionNumber', 'visibility', 'createdAt'])
+        && isValidId(d.projectId)
+        && d.eventType in ['upload', 'version', 'album_entry', 'ai_classification', 'approval', 'milestone']
+        && d.title is string && d.title.size() >= 1 && d.title.size() <= 180
+        && isOptString(d, 'description', 800)
+        && isValidId(d.actorId)
+        && d.actorName is string && d.actorName.size() >= 1 && d.actorName.size() <= 120
+        && isOptString(d, 'relatedFileId', 128)
+        && isOptString(d, 'relatedAlbumEntryId', 128)
+        && isOptInt(d, 'versionNumber')
+        && isValidVisibilityTier(d.visibility)
+        && d.createdAt is timestamp;
+    }
+
+    function isValidProjectApprovalRequest(d) {
+      return d.keys().hasAll(['requestType', 'status', 'requestedBy', 'requestedByName', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['requestType', 'status', 'projectId', 'targetFileId', 'targetAlbumEntryId', 'suggestedProjectId', 'suggestedCategory', 'suggestedFilename', 'confidenceScore', 'aiSummary', 'rationale', 'requestedBy', 'requestedByName', 'reviewedBy', 'reviewNotes', 'createdAt', 'updatedAt'])
+        && d.requestType in ['low_confidence_file', 'duplicate_file', 'ambiguous_project', 'album_publication', 'binary_verification', 'ai_update_proposal']
+        && d.status in ['pending', 'approved', 'rejected']
+        && isOptString(d, 'projectId', 128)
+        && isOptString(d, 'targetFileId', 128)
+        && isOptString(d, 'targetAlbumEntryId', 128)
+        && isOptString(d, 'suggestedProjectId', 128)
+        && isOptString(d, 'suggestedCategory', 80)
+        && isOptString(d, 'suggestedFilename', 260)
+        && (!('confidenceScore' in d) || (d.confidenceScore is int && d.confidenceScore >= 0 && d.confidenceScore <= 100))
+        && isOptString(d, 'aiSummary', 1000)
+        && isOptString(d, 'rationale', 1000)
+        && isValidId(d.requestedBy)
+        && d.requestedByName is string && d.requestedByName.size() >= 1 && d.requestedByName.size() <= 120
+        && isOptString(d, 'reviewedBy', 128)
+        && isOptString(d, 'reviewNotes', 600)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidAiModelRegistryEntry(d) {
+      return d.keys().hasAll(['modelId', 'displayName', 'provider', 'tier', 'enabled', 'priority', 'availabilityStatus', 'successCount', 'failureCount', 'updatedBy', 'updatedAt'])
+        && d.keys().hasOnly(['modelId', 'displayName', 'provider', 'tier', 'modalities', 'contextWindow', 'enabled', 'priority', 'availabilityStatus', 'cooldownUntilMs', 'successCount', 'failureCount', 'avgLatencyMs', 'lastSuccessAt', 'lastFailureAt', 'lastErrorCode', 'updatedBy', 'updatedAt'])
+        && d.modelId is string && d.modelId.size() >= 1 && d.modelId.size() <= 120
+        && d.displayName is string && d.displayName.size() >= 1 && d.displayName.size() <= 120
+        && d.provider == 'gemini'
+        && d.tier in ['free', 'paid']
+        && isOptStringList(d, 'modalities', 8)
+        && isOptInt(d, 'contextWindow')
+        && d.enabled is bool
+        && d.priority is int && d.priority >= 0 && d.priority <= 1000
+        && d.availabilityStatus in ['active', 'cooldown', 'disabled', 'quota_exhausted']
+        && isOptInt(d, 'cooldownUntilMs')
+        && d.successCount is int && d.successCount >= 0
+        && d.failureCount is int && d.failureCount >= 0
+        && isOptInt(d, 'avgLatencyMs')
+        && isOptString(d, 'lastSuccessAt', 40)
+        && isOptString(d, 'lastFailureAt', 40)
+        && isOptString(d, 'lastErrorCode', 80)
+        && isValidId(d.updatedBy)
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidAiRoutingLog(d) {
+      return d.keys().hasAll(['taskId', 'taskType', 'provider', 'modelId', 'selectionReason', 'retryCount', 'outcome', 'actorUid', 'createdAt'])
+        && d.keys().hasOnly(['taskId', 'taskType', 'provider', 'modelId', 'selectionReason', 'fallbackChain', 'retryCount', 'latencyMs', 'promptTokens', 'outputTokens', 'outcome', 'errorCode', 'errorMessage', 'actorUid', 'createdAt'])
+        && d.taskId is string && d.taskId.size() >= 1 && d.taskId.size() <= 128
+        && d.taskType is string && d.taskType.size() >= 1 && d.taskType.size() <= 60
+        && d.provider is string && d.provider.size() >= 1 && d.provider.size() <= 40
+        && d.modelId is string && d.modelId.size() >= 1 && d.modelId.size() <= 120
+        && d.selectionReason is string && d.selectionReason.size() >= 1 && d.selectionReason.size() <= 300
+        && isOptStringList(d, 'fallbackChain', 8)
+        && d.retryCount is int && d.retryCount >= 0 && d.retryCount <= 20
+        && isOptInt(d, 'latencyMs')
+        && isOptInt(d, 'promptTokens')
+        && isOptInt(d, 'outputTokens')
+        && d.outcome in ['success', 'failed', 'queued']
+        && isOptString(d, 'errorCode', 80)
+        && isOptString(d, 'errorMessage', 400)
+        && d.actorUid is string && d.actorUid.size() >= 1 && d.actorUid.size() <= 128
+        && d.createdAt is timestamp;
+    }
+
+    function isValidAiProcessingJob(d) {
+      return d.keys().hasAll(['jobId', 'taskType', 'payloadJson', 'status', 'retryCount', 'maxRetries', 'createdBy', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['jobId', 'taskType', 'projectId', 'fileId', 'payloadJson', 'status', 'retryCount', 'maxRetries', 'nextAttemptAtMs', 'lastError', 'assignedModelId', 'createdBy', 'createdAt', 'updatedAt'])
+        && isValidId(d.jobId)
+        && d.taskType is string && d.taskType.size() >= 1 && d.taskType.size() <= 60
+        && isOptString(d, 'projectId', 128)
+        && isOptString(d, 'fileId', 128)
+        && d.payloadJson is string && d.payloadJson.size() >= 2 && d.payloadJson.size() <= 20000
+        && d.status in ['queued', 'processing', 'completed', 'failed_non_ai', 'cancelled']
+        && d.retryCount is int && d.retryCount >= 0 && d.retryCount <= 20
+        && d.maxRetries is int && d.maxRetries >= 1 && d.maxRetries <= 20
+        && isOptInt(d, 'nextAttemptAtMs')
+        && isOptString(d, 'lastError', 400)
+        && isOptString(d, 'assignedModelId', 120)
+        && isValidId(d.createdBy)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidAiRoutingSettings(d) {
+      return d.keys().hasAll(['paidFallbackEnabled', 'autoAttachConfidenceThreshold', 'cooldownSeconds', 'maxRetriesPerModel', 'autoPublishVisualUpdates', 'updatedBy', 'updatedAt'])
+        && d.keys().hasOnly(['paidFallbackEnabled', 'autoAttachConfidenceThreshold', 'cooldownSeconds', 'maxRetriesPerModel', 'autoPublishVisualUpdates', 'updatedBy', 'updatedAt'])
+        && d.paidFallbackEnabled is bool
+        && d.autoAttachConfidenceThreshold is int && d.autoAttachConfidenceThreshold >= 50 && d.autoAttachConfidenceThreshold <= 100
+        && d.cooldownSeconds is int && d.cooldownSeconds >= 10 && d.cooldownSeconds <= 3600
+        && d.maxRetriesPerModel is int && d.maxRetriesPerModel >= 0 && d.maxRetriesPerModel <= 5
+        && d.autoPublishVisualUpdates is bool
+        && isValidId(d.updatedBy)
         && d.updatedAt is timestamp;
     }
 
@@ -512,6 +863,338 @@ service cloud.firestore {
         && incoming().updatedBy == request.auth.uid
         && incoming().updatedAt == request.time;
       allow delete: if isValidId(assetId) && isSuperAdmin();
+    }
+
+    match /visual_configs/{configId} {
+      allow get: if configId == 'published' || (configId == 'draft' && isSuperAdmin());
+      allow list: if isSuperAdmin();
+      allow create: if configId in ['draft', 'published'] && isSuperAdmin() && isValidVisualConfig(incoming(), configId)
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time
+        && (configId != 'published' || ('publishedAt' in incoming() && incoming().publishedAt == request.time));
+      allow update: if configId in ['draft', 'published'] && isSuperAdmin() && isValidVisualConfig(incoming(), configId)
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time
+        && (configId != 'published' || ('publishedAt' in incoming() && incoming().publishedAt == request.time));
+      allow delete: if false;
+    }
+
+    match /visual_revisions/{revisionId} {
+      allow get: if isValidId(revisionId) && isSuperAdmin();
+      allow list: if isSuperAdmin();
+      allow create: if isValidId(revisionId) && isSuperAdmin() && isValidVisualRevision(incoming())
+        && incoming().publishedBy == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    match /ai_update_records/{recordId} {
+      allow get: if isValidId(recordId) && isSuperAdmin();
+      allow list: if isSuperAdmin();
+      allow create: if isValidId(recordId) && isSuperAdmin() && isValidAiUpdateRecord(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().updatedBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(recordId) && isSuperAdmin() && isValidAiUpdateRecord(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().fingerprint == existing().fingerprint
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(recordId) && isSuperAdmin();
+    }
+
+    match /subscription_plans/{planId} {
+      allow get: if isValidId(planId);
+      allow list: if true;
+      allow create: if isValidId(planId) && isSuperAdmin() && isValidSubscriptionPlan(incoming())
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(planId) && isSuperAdmin() && isValidSubscriptionPlan(incoming())
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(planId) && isSuperAdmin();
+    }
+
+    match /member_subscriptions/{uid} {
+      allow get: if isValidId(uid) && isVerified() && (request.auth.uid == uid || isSuperAdmin());
+      allow list: if isSuperAdmin();
+      allow create: if isValidId(uid) && isValidMemberSubscription(incoming())
+        && incoming().uid == uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isSuperAdmin() ||
+          (
+            isVerified() &&
+            request.auth.uid == uid &&
+            incoming().email == request.auth.token.email &&
+            incoming().memberRole in ['pro_member', 'donator', 'subscriber', 'member'] &&
+            incoming().chatEnabled == false &&
+            incoming().prototypeAccess == false &&
+            (
+              (incoming().planKey == 'free_updates' && incoming().status == 'active') ||
+              (
+                incoming().status == 'pending' &&
+                'receiptRef' in incoming() &&
+                incoming().receiptRef is string &&
+                incoming().receiptRef.matches('^ramti_sub_[a-zA-Z0-9_\\-]+$')
+              )
+            )
+          )
+        );
+      allow update: if isValidId(uid) && isValidMemberSubscription(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isSuperAdmin() ||
+          (
+            isVerified() &&
+            request.auth.uid == uid &&
+            incoming().email == existing().email &&
+            incoming().memberRole in ['pro_member', 'donator', 'subscriber', 'member'] &&
+            existing().memberRole in ['pro_member', 'donator', 'subscriber', 'member'] &&
+            (
+              (
+                incoming().planKey == existing().planKey &&
+                incoming().status == existing().status &&
+                incoming().chatEnabled == existing().chatEnabled &&
+                incoming().prototypeAccess == existing().prototypeAccess
+              ) ||
+              (
+                incoming().chatEnabled == false &&
+                incoming().prototypeAccess == false &&
+                (
+                  (incoming().planKey == 'free_updates' && incoming().status == 'active') ||
+                  (
+                    incoming().status == 'pending' &&
+                    'receiptRef' in incoming() &&
+                    incoming().receiptRef is string &&
+                    incoming().receiptRef.matches('^ramti_sub_[a-zA-Z0-9_\\-]+$')
+                  )
+                )
+              )
+            )
+          )
+        );
+      allow delete: if isValidId(uid) && isSuperAdmin();
+    }
+
+    match /chat_channels/{channelId} {
+      allow get: if isValidId(channelId) && isVerified();
+      allow list: if isVerified();
+      allow create: if isValidId(channelId) && isSuperAdmin() && isValidChatChannel(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(channelId) && isSuperAdmin() && isValidChatChannel(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(channelId) && isSuperAdmin();
+    }
+
+    match /chat_messages/{messageId} {
+      allow get: if isValidId(messageId) && isVerified();
+      allow list: if isVerified();
+      allow create: if isValidId(messageId) && isVerified() && isValidChatMessage(incoming())
+        && incoming().createdAt == request.time
+        && (
+          isSuperAdmin() ||
+          (
+            (
+              incoming().senderUid == request.auth.uid &&
+              incoming().senderRole in ['pro_member', 'donator', 'subscriber', 'member']
+            ) || (
+              incoming().senderUid == 'ramt-ai-' + request.auth.uid &&
+              incoming().senderRole == 'ai_assistant'
+            )
+          ) &&
+          exists(/databases/$(database)/documents/member_subscriptions/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/member_subscriptions/$(request.auth.uid)).data.chatEnabled == true &&
+          get(/databases/$(database)/documents/member_subscriptions/$(request.auth.uid)).data.status == 'active'
+        );
+      allow update: if false;
+      allow delete: if isValidId(messageId) && isSuperAdmin();
+    }
+
+    // ─── Project Hub File Repository, Versioning, Albums & AI Governance ─
+    match /project_files/{fileId} {
+      allow get: if isValidId(fileId) && canReadProjectVisibility(existing().visibility, existing().uploaderId);
+      allow list: if canReadProjectVisibility(existing().visibility, existing().uploaderId);
+      allow create: if isValidId(fileId) && isVerified() && isValidProjectFile(incoming())
+        && incoming().fileId == fileId
+        && incoming().uploadedAt == request.time
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && incoming().createdBy == request.auth.uid
+        && incoming().updatedBy == request.auth.uid
+        && incoming().uploaderId == request.auth.uid
+        && exists(/databases/$(database)/documents/projects/$(incoming().projectId))
+        && (
+          isSuperAdmin() ||
+          (
+            hasChatOrTeamSub() &&
+            (!incoming().isBinaryProtected || incoming().classificationStatus != 'auto_attached') &&
+            incoming().visibility in ['member', 'pro_member', 'restricted']
+          )
+        );
+      allow update: if isValidId(fileId) && isVerified() && isValidProjectFile(incoming())
+        && incoming().fileId == existing().fileId
+        && incoming().uploaderId == existing().uploaderId
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().uploadedAt == existing().uploadedAt
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time
+        && (
+          isSuperAdmin() ||
+          (
+            existing().uploaderId == request.auth.uid &&
+            incoming().projectId == existing().projectId &&
+            incoming().checksumSha256 == existing().checksumSha256 &&
+            incoming().classificationStatus == existing().classificationStatus &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['suggestedTitle', 'aiDescription', 'aiRationale', 'aiExtractedVersion', 'updatedBy', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(fileId) && isSuperAdmin();
+    }
+
+    match /project_file_versions/{versionId} {
+      allow get: if isValidId(versionId) && (
+        isSuperAdmin() ||
+        (isVerified() && existing().uploadedBy == request.auth.uid) ||
+        hasChatOrTeamSub()
+      );
+      allow list: if isSuperAdmin() || (isVerified() && existing().uploadedBy == request.auth.uid) || hasChatOrTeamSub();
+      allow create: if isValidId(versionId) && isVerified() && isValidProjectFileVersion(incoming())
+        && incoming().uploadedBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/projects/$(incoming().projectId))
+        && (isSuperAdmin() || hasChatOrTeamSub());
+      allow update: if false;
+      allow delete: if isValidId(versionId) && isSuperAdmin();
+    }
+
+    match /project_album_entries/{entryId} {
+      allow get: if isValidId(entryId) && (
+        isSuperAdmin() ||
+        (isVerified() && existing().uploadedBy == request.auth.uid) ||
+        (existing().publicationStatus == 'published' && canReadProjectVisibility(existing().visibility, existing().uploadedBy))
+      );
+      allow list: if isSuperAdmin() ||
+        (isVerified() && existing().uploadedBy == request.auth.uid) ||
+        (existing().publicationStatus == 'published' && canReadProjectVisibility(existing().visibility, existing().uploadedBy));
+      allow create: if isValidId(entryId) && isVerified() && isValidProjectAlbumEntry(incoming())
+        && incoming().uploadedBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/projects/$(incoming().projectId))
+        && (
+          isSuperAdmin() ||
+          (
+            hasChatOrTeamSub() &&
+            incoming().publicationStatus == 'draft' &&
+            incoming().visibility in ['member', 'pro_member', 'restricted']
+          )
+        );
+      allow update: if isValidId(entryId) && isVerified() && isValidProjectAlbumEntry(incoming())
+        && incoming().projectId == existing().projectId
+        && incoming().uploadedBy == existing().uploadedBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isSuperAdmin();
+      allow delete: if isValidId(entryId) && isSuperAdmin();
+    }
+
+    match /project_timeline_events/{eventId} {
+      allow get: if isValidId(eventId) && canReadProjectVisibility(existing().visibility, existing().actorId);
+      allow list: if canReadProjectVisibility(existing().visibility, existing().actorId);
+      allow create: if isValidId(eventId) && isVerified() && isValidProjectTimelineEvent(incoming())
+        && incoming().actorId == request.auth.uid
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/projects/$(incoming().projectId))
+        && (isSuperAdmin() || hasChatOrTeamSub());
+      allow update: if false;
+      allow delete: if isValidId(eventId) && isSuperAdmin();
+    }
+
+    match /project_approval_requests/{requestId} {
+      allow get: if isValidId(requestId) && isVerified() && (
+        isSuperAdmin() ||
+        existing().requestedBy == request.auth.uid
+      );
+      allow list: if isSuperAdmin() || (isVerified() && existing().requestedBy == request.auth.uid);
+      allow create: if isValidId(requestId) && isVerified() && isValidProjectApprovalRequest(incoming())
+        && incoming().requestedBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isSuperAdmin() ||
+          (
+            hasChatOrTeamSub() &&
+            incoming().status == 'pending'
+          )
+        );
+      allow update: if isValidId(requestId) && isSuperAdmin() && isValidProjectApprovalRequest(incoming())
+        && incoming().requestedBy == existing().requestedBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(requestId) && isSuperAdmin();
+    }
+
+    match /ai_model_registry/{modelDocId} {
+      allow get: if isValidId(modelDocId) && isSuperAdmin();
+      allow list: if isSuperAdmin();
+      allow create: if isValidId(modelDocId) && isSuperAdmin() && isValidAiModelRegistryEntry(incoming())
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(modelDocId) && isSuperAdmin() && isValidAiModelRegistryEntry(incoming())
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(modelDocId) && isSuperAdmin();
+    }
+
+    match /ai_routing_logs/{logId} {
+      allow get: if isValidId(logId) && isSuperAdmin();
+      allow list: if isSuperAdmin();
+      allow create: if isValidId(logId) && isSuperAdmin() && isValidAiRoutingLog(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(logId) && isSuperAdmin();
+    }
+
+    match /ai_processing_queue/{jobId} {
+      allow get: if isValidId(jobId) && isVerified() && (
+        isSuperAdmin() ||
+        existing().createdBy == request.auth.uid
+      );
+      allow list: if isSuperAdmin() || (isVerified() && existing().createdBy == request.auth.uid);
+      allow create: if isValidId(jobId) && isVerified() && isValidAiProcessingJob(incoming())
+        && incoming().jobId == jobId
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (isSuperAdmin() || (hasChatOrTeamSub() && incoming().status == 'queued'));
+      allow update: if isValidId(jobId) && isSuperAdmin() && isValidAiProcessingJob(incoming())
+        && incoming().jobId == existing().jobId
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(jobId) && isSuperAdmin();
+    }
+
+    match /ai_routing_settings/{settingId} {
+      allow get: if isValidId(settingId) && isSuperAdmin();
+      allow list: if isSuperAdmin();
+      allow create: if isValidId(settingId) && isSuperAdmin() && isValidAiRoutingSettings(incoming())
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(settingId) && isSuperAdmin() && isValidAiRoutingSettings(incoming())
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
     }
   }
 }

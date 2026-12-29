@@ -7,14 +7,23 @@ import { fileURLToPath } from 'url';
 import { z } from 'zod';
 import { GoogleGenAI } from '@google/genai';
 import { WebSocketServer, WebSocket } from 'ws';
+import {
+  deterministicNonAiClassify,
+  GeminiModelRouter,
+  RamtAiProviderService,
+} from './server/aiRouter.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const SUPER_ADMIN_EMAIL = 'dropproject0001@gmail.com';
 const AI_MODEL = 'gemini-3.5-flash-lite';
+const CHAT_ASSISTANT_MODEL = 'gemini-helium';
 const TTS_MODEL = 'gemini-3.8-flash-lite-tts';
 const RUNTIME_SIGNING_SECRET = process.env.SUBSCRIPTION_SIGNING_SECRET?.trim() || crypto.randomBytes(32).toString('hex');
+
+const aiRouter = new GeminiModelRouter();
+const aiService = new RamtAiProviderService(aiRouter);
 
 // Audio TTS requires v1beta (SDK 3.0+ defaults to v1).
 const audioAi = process.env.GEMINI_API_KEY?.trim() && process.env.GEMINI_API_KEY.trim() !== 'MY_GEMINI_API_KEY'
@@ -131,9 +140,18 @@ async function verifySuperAdminBearer(authHeader?: string): Promise<{ ok: boolea
 interface ServerMemberEntitlement {
   uid: string;
   registeredDisplayName: string;
-  memberRole: 'owner' | 'team_panel' | 'pioneer_technician' | 'pro_member' | 'donator' | 'subscriber' | 'member';
+  memberRole:
+    | 'owner'
+    | 'team_panel'
+    | 'pioneer_technician'
+    | 'pro_member'
+    | 'donator'
+    | 'subscriber'
+    | 'member'
+    | 'ai_assistant';
   planKey: 'free_updates' | 'supporter' | 'pro_software' | 'workshop_sponsor';
   softwareProduct?: string;
+  softwareLicenseRef?: string;
   specialty?: string;
   status: 'active' | 'pending' | 'suspended';
   chatEnabled: boolean;
@@ -185,6 +203,7 @@ async function fetchMemberEntitlementFromFirestore(
       memberRole: (validRoles.has(roleRaw) ? roleRaw : 'member') as ServerMemberEntitlement['memberRole'],
       planKey: (validPlans.has(planRaw) ? planRaw : 'free_updates') as ServerMemberEntitlement['planKey'],
       softwareProduct: readFirestoreField(f, 'softwareProduct')?.stringValue,
+      softwareLicenseRef: readFirestoreField(f, 'softwareLicenseRef')?.stringValue,
       specialty: readFirestoreField(f, 'specialty')?.stringValue,
       status: (statusRaw === 'suspended' ? 'suspended' : statusRaw === 'pending' ? 'pending' : 'active'),
       chatEnabled: Boolean(readFirestoreField(f, 'chatEnabled')?.booleanValue),
@@ -426,13 +445,14 @@ async function startServer() {
 
     try {
       const catalogContext = JSON.stringify(parsed.data.catalog);
-      const interaction = await ai.interactions.create({
-        model: AI_MODEL,
-        store: false,
-        system_instruction:
+      const routed = await aiRouter.executeInteraction({
+        taskType: 'tech_search',
+        actorUid: 'public-visitor',
+        requiredModalities: ['text', 'json'],
+        systemInstruction:
           'You are the technical reference assistant for Personal Innovation Hub. Answer visitor questions using ONLY the published projects JSON provided. Be concise, factual, and never invent unpublished specifications or projects. Always return valid JSON matching the requested schema.',
         input: `Published Catalog:\n${catalogContext}\n\nVisitor Question:\n${parsed.data.query}`,
-        response_format: {
+        responseFormat: {
           type: 'text',
           mime_type: 'application/json',
           schema: {
@@ -453,7 +473,12 @@ async function startServer() {
         },
       });
 
-      const rawText = extractJsonText(interaction.output_text);
+      if (!routed.ok) {
+        res.status(429).json({ error: routed.message });
+        return;
+      }
+
+      const rawText = extractJsonText(routed.outputText);
       const jsonResult = JSON.parse(rawText) as { answer?: string; recommendedSlugs?: string[] };
       const validSlugs = new Set(parsed.data.catalog.map((p) => p.slug));
       res.json({
@@ -461,6 +486,7 @@ async function startServer() {
         recommendedSlugs: Array.isArray(jsonResult.recommendedSlugs)
           ? jsonResult.recommendedSlugs.filter((s) => validSlugs.has(s)).slice(0, 4)
           : [],
+        routedModelId: routed.modelId,
       });
     } catch (err) {
       console.error('AI tech-search failed:', err);
@@ -492,13 +518,14 @@ async function startServer() {
 
     try {
       if (parsed.data.mode === 'project-copy') {
-        const interaction = await ai.interactions.create({
-          model: AI_MODEL,
-          store: false,
-          system_instruction:
+        const routed = await aiRouter.executeInteraction({
+          taskType: 'admin_assist',
+          actorUid: authResult.email || 'super-admin',
+          requiredModalities: ['text', 'json'],
+          systemInstruction:
             'You are an executive engineering technical writer. Draft crisp, authoritative, factual copy for an automotive electrical, telemetry, or software engineering project based strictly on the admin notes provided. Avoid marketing fluff.',
           input: `Project Title: ${parsed.data.title}\nCategory: ${parsed.data.categoryName || 'Engineering'}\nRough Engineering Notes:\n${parsed.data.notes}`,
-          response_format: {
+          responseFormat: {
             type: 'text',
             mime_type: 'application/json',
             schema: {
@@ -525,8 +552,12 @@ async function startServer() {
             },
           },
         });
-        const draft = JSON.parse(extractJsonText(interaction.output_text));
-        res.json({ mode: 'project-copy', draft });
+        if (!routed.ok) {
+          res.status(429).json({ error: routed.message });
+          return;
+        }
+        const draft = JSON.parse(extractJsonText(routed.outputText));
+        res.json({ mode: 'project-copy', draft, routedModelId: routed.modelId });
         return;
       }
 
@@ -535,12 +566,13 @@ async function startServer() {
           ? 'Write in natural, clear, professional Taglish (Filipino mixed with technical English automotive/engineering terms like ECU, RPM, telemetry, pinout, firmware, calibration). Keep it respectful, readable for experienced Filipino technicians, and free of slang.'
           : 'Write in crisp, professional English suitable for an executive engineering innovation journal.';
 
-      const interaction = await ai.interactions.create({
-        model: AI_MODEL,
-        store: false,
-        system_instruction: `You are an engineering release-notes writer for RAMTi Innovation Hub. ${langInstruction} Turn rough development notes into a refined optional title, a short photo caption (for accompanying update images), a concise summary, a detailed journal body, and clear milestone bullets.`,
+      const routed = await aiRouter.executeInteraction({
+        taskType: 'admin_assist',
+        actorUid: authResult.email || 'super-admin',
+        requiredModalities: ['text', 'json'],
+        systemInstruction: `You are an engineering release-notes writer for RAMTi Innovation Hub. ${langInstruction} Turn rough development notes into a refined optional title, a short photo caption (for accompanying update images), a concise summary, a detailed journal body, and clear milestone bullets.`,
         input: `Update Title: ${parsed.data.title}\nProject: ${parsed.data.projectTitle || 'Innovation Hub'}\nCategory: ${parsed.data.updateCategory || 'Engineering'}\nLanguage Style: ${parsed.data.language}\nNotes:\n${parsed.data.notes}`,
-        response_format: {
+        responseFormat: {
           type: 'text',
           mime_type: 'application/json',
           schema: {
@@ -556,8 +588,12 @@ async function startServer() {
           },
         },
       });
-      const draft = JSON.parse(extractJsonText(interaction.output_text));
-      res.json({ mode: 'update-draft', language: parsed.data.language, draft });
+      if (!routed.ok) {
+        res.status(429).json({ error: routed.message });
+        return;
+      }
+      const draft = JSON.parse(extractJsonText(routed.outputText));
+      res.json({ mode: 'update-draft', language: parsed.data.language, draft, routedModelId: routed.modelId });
     } catch (err) {
       console.error('AI admin-assist failed:', err);
       res.status(500).json({ error: 'AI drafting request failed. Please try again.' });
@@ -631,12 +667,13 @@ async function startServer() {
     }
 
     try {
-      const interaction = await ai.interactions.create({
-        model: AI_MODEL,
-        store: false,
-        system_instruction: `You are the media archivist AI for RAMTi Innovation Hub (Ruben Automotive Electrical Technology Innovation). ${langInstruction} Base assignments on visual cues (circuit boards, ECUs, wiring harnesses, software screens, gauges, laptops, academic benches, automotive tools) plus filenames.`,
+      const routed = await aiRouter.executeInteraction({
+        taskType: 'organize_uploads',
+        actorUid: authResult.email || 'super-admin',
+        requiredModalities: ['text', 'json', 'image'],
+        systemInstruction: `You are the media archivist AI for RAMTi Innovation Hub (Ruben Automotive Electrical Technology Innovation). ${langInstruction} Base assignments on visual cues (circuit boards, ECUs, wiring harnesses, software screens, gauges, laptops, academic benches, automotive tools) plus filenames.`,
         input: inputBlocks,
-        response_format: {
+        responseFormat: {
           type: 'text',
           mime_type: 'application/json',
           schema: {
@@ -670,7 +707,12 @@ async function startServer() {
         },
       });
 
-      const raw = JSON.parse(extractJsonText(interaction.output_text)) as {
+      if (!routed.ok) {
+        res.status(429).json({ error: routed.message });
+        return;
+      }
+
+      const raw = JSON.parse(extractJsonText(routed.outputText)) as {
         suggestions?: Array<{
           itemId?: string;
           projectId?: string;
@@ -756,8 +798,11 @@ async function startServer() {
           : 'Clear, articulate museum and technology guide');
 
     try {
-      const interaction = await audioAi.interactions.create({
-        model: TTS_MODEL,
+      const routed = await aiRouter.executeInteraction({
+        taskType: 'tts_narration',
+        actorUid: clientIp,
+        requiredModalities: ['tts', 'audio'],
+        useBetaClient: true,
         input: [
           {
             type: 'text',
@@ -770,8 +815,8 @@ async function startServer() {
             ],
           },
         ],
-        response_format: { type: 'audio' },
-        generation_config: {
+        responseFormat: { type: 'audio' },
+        generationConfig: {
           speech_config: [
             {
               language: 'en-US',
@@ -779,10 +824,14 @@ async function startServer() {
             },
           ],
         },
-        store: false,
       });
 
-      const audio = interaction.output_audio;
+      if (!routed.ok) {
+        res.status(429).json({ error: routed.message });
+        return;
+      }
+
+      const audio = routed.outputAudio;
       if (!audio?.data) {
         res.status(502).json({ error: 'The voice service returned no audio data. Please try again.' });
         return;
@@ -793,7 +842,7 @@ async function startServer() {
         mimeType: audio.mime_type || 'audio/wav',
       };
       setTtsCache(cacheKey, payload);
-      res.json({ ...payload, cached: false });
+      res.json({ ...payload, cached: false, routedModelId: routed.modelId });
     } catch (err) {
       console.error('AI TTS narration failed:', err);
       res.status(500).json({ error: 'Unable to generate audio narration right now. Please try again.' });
@@ -833,10 +882,11 @@ async function startServer() {
       preferredProjectId && validProjectIds.has(preferredProjectId) ? preferredProjectId : projects[0].id;
 
     try {
-      const interaction = await ai.interactions.create({
-        model: AI_MODEL,
-        store: false,
-        system_instruction: [
+      const routed = await aiRouter.executeInteraction({
+        taskType: 'update_monitor',
+        actorUid: authResult.email || 'super-admin',
+        requiredModalities: ['text', 'json'],
+        systemInstruction: [
           'You are Tier 1 (AI Update Intelligence Monitor) inside the existing RAMT-I website (Ruben LLEGO Automotive Modern Tech Innovation).',
           'Your ONLY job is to DETECT candidate website updates strictly from the authorized inputs provided: existing Firestore project records, connected Google Drive file metadata, and owner-supplied notes.',
           'STRICT RULES:',
@@ -853,7 +903,7 @@ async function startServer() {
           connectedDriveFiles: driveFiles,
           ownerSuppliedNotes: ownerNotes.trim(),
         }),
-        response_format: {
+        responseFormat: {
           type: 'text',
           mime_type: 'application/json',
           schema: {
@@ -889,7 +939,12 @@ async function startServer() {
         },
       });
 
-      const raw = JSON.parse(extractJsonText(interaction.output_text)) as {
+      if (!routed.ok) {
+        res.status(429).json({ error: routed.message });
+        return;
+      }
+
+      const raw = JSON.parse(extractJsonText(routed.outputText)) as {
         signals?: Array<{
           sourceType?: 'google_drive' | 'owner_notes';
           sourceRef?: string;
@@ -950,10 +1005,11 @@ async function startServer() {
     const projectMap = new Map(projects.map((p) => [p.id, p]));
 
     try {
-      const interaction = await ai.interactions.create({
-        model: AI_MODEL,
-        store: false,
-        system_instruction: [
+      const routed = await aiRouter.executeInteraction({
+        taskType: 'update_organize',
+        actorUid: authResult.email || 'super-admin',
+        requiredModalities: ['text', 'json'],
+        systemInstruction: [
           'You are Tier 2 (AI Content Intelligence Organizer) inside the existing RAMT-I website.',
           'Organize each Tier 1 signal into a structured, accurate website update proposal for its exact independent project.',
           'RULES:',
@@ -967,7 +1023,7 @@ async function startServer() {
           '- Return one organized proposal per signalId in strict JSON.',
         ].join('\n'),
         input: JSON.stringify({ projects, signals }),
-        response_format: {
+        responseFormat: {
           type: 'text',
           mime_type: 'application/json',
           schema: {
@@ -1008,7 +1064,12 @@ async function startServer() {
         },
       });
 
-      const raw = JSON.parse(extractJsonText(interaction.output_text)) as {
+      if (!routed.ok) {
+        res.status(429).json({ error: routed.message });
+        return;
+      }
+
+      const raw = JSON.parse(extractJsonText(routed.outputText)) as {
         proposals?: Array<{
           signalId?: string;
           title?: string;
@@ -1065,29 +1126,24 @@ async function startServer() {
     }
   });
 
-  // Authoritative Subscription & Software License Activation Endpoint
+  // Authoritative Subscription & On-Screen Tier Verification Endpoint
+  // Pricing for paid tiers is currently UNDECIDED — PENDING MANAGEMENT APPROVAL,
+  // so non-admin tier submissions enter 'pending' verification status without assuming active paid access.
   const SubscriptionCheckoutSchema = z.object({
     planKey: z.enum(['free_updates', 'supporter', 'pro_software', 'workshop_sponsor']),
     registeredDisplayName: z.string().trim().min(2).max(80),
     softwareProduct: z.string().trim().max(120).optional().default(''),
     softwareLicenseRef: z.string().trim().max(80).optional().default(''),
     specialty: z.string().trim().max(140).optional().default(''),
-    amountCents: z.number().int().min(0).max(5000000),
+    amountCents: z.number().int().min(0).max(5000000).optional().default(0),
     currency: z.enum(['USD', 'PHP']).optional().default('USD'),
     freeTierUpdatesOptIn: z.boolean().optional().default(true),
   });
 
-  const PLAN_MINIMUM_CENTS: Record<'free_updates' | 'supporter' | 'pro_software' | 'workshop_sponsor', number> = {
-    free_updates: 0,
-    supporter: 500,
-    pro_software: 2900,
-    workshop_sponsor: 7900,
-  };
-
-  app.post('/api/subscriptions/checkout', async (req, res) => {
+  const handleSubscriptionVerification = async (req: express.Request, res: express.Response) => {
     const authHeader = req.headers.authorization;
     if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      res.status(401).json({ error: 'Sign in with Google before activating a subscription.' });
+      res.status(401).json({ error: 'Sign in with Google before submitting tier verification.' });
       return;
     }
     const verified = await verifyFirebaseIdToken(authHeader.slice('Bearer '.length));
@@ -1098,23 +1154,21 @@ async function startServer() {
 
     const parsed = SubscriptionCheckoutSchema.safeParse(req.body);
     if (!parsed.success) {
-      res.status(400).json({ error: 'Invalid subscription details. Enter a registered name (2-80 chars).' });
+      res.status(400).json({ error: 'Invalid verification details. Enter a registered name (2-80 chars).' });
       return;
     }
 
     const data = parsed.data;
-    const minCents = PLAN_MINIMUM_CENTS[data.planKey];
-    const finalAmountCents = data.planKey === 'free_updates' ? 0 : Math.max(minCents, data.amountCents);
+    const isPaidTier = data.planKey !== 'free_updates';
     const ts = Date.now().toString(36);
     const sig = crypto
       .createHmac('sha256', RUNTIME_SIGNING_SECRET)
-      .update(`${verified.uid}:${data.planKey}:${finalAmountCents}:${ts}`)
+      .update(`${verified.uid}:${data.planKey}:pending:${ts}`)
       .digest('hex')
       .slice(0, 16);
-    const receiptRef = data.planKey === 'free_updates' ? '' : `ramti_sub_${sig}_${ts}`;
+    const receiptRef = isPaidTier ? `ramti_sub_${sig}_${ts}` : '';
 
-    const isPaid = data.planKey !== 'free_updates';
-    const memberRole = verified.isSuperAdmin
+    const memberRole: ServerMemberEntitlement['memberRole'] = verified.isSuperAdmin
       ? 'owner'
       : data.planKey === 'supporter'
         ? 'donator'
@@ -1122,25 +1176,35 @@ async function startServer() {
           ? 'pro_member'
           : 'member';
 
+    const status: 'active' | 'pending' =
+      verified.isSuperAdmin || !isPaidTier ? 'active' : 'pending';
+    const chatEnabled = verified.isSuperAdmin;
+    const prototypeAccess = verified.isSuperAdmin;
+
     res.json({
-      activated: true,
+      activated: status === 'active' && chatEnabled,
+      pendingReview: status === 'pending',
+      pricingStatus: 'pending_approval',
       uid: verified.uid,
       email: verified.email,
       registeredDisplayName: data.registeredDisplayName,
-      softwareProduct: data.softwareProduct || (isPaid ? 'RAMTi Hub Supporter' : 'Free-Tier Insider'),
+      softwareProduct: data.softwareProduct || (isPaidTier ? 'Auto Electric Lab Pro Remastered' : 'Free-Tier Insider'),
       softwareLicenseRef: data.softwareLicenseRef,
       specialty: data.specialty,
       planKey: data.planKey,
       memberRole,
-      status: 'active',
-      amountPaidCents: finalAmountCents,
+      status,
+      amountPaidCents: 0,
       currency: data.currency,
-      chatEnabled: isPaid || verified.isSuperAdmin,
-      prototypeAccess: isPaid || verified.isSuperAdmin,
+      chatEnabled,
+      prototypeAccess,
       freeTierUpdatesOptIn: data.freeTierUpdatesOptIn,
       receiptRef,
     });
-  });
+  };
+
+  app.post('/api/subscriptions/checkout', (req, res) => void handleSubscriptionVerification(req, res));
+  app.post('/api/subscriptions/verify', (req, res) => void handleSubscriptionVerification(req, res));
 
   // Live Real-Time Chat Presence & Message Buffer
   interface LiveChatClient {
@@ -1184,6 +1248,8 @@ async function startServer() {
         return 'DONATOR';
       case 'subscriber':
         return 'SUBSCRIBER';
+      case 'ai_assistant':
+        return 'RAMT AI';
       default:
         return 'MEMBER';
     }
@@ -1247,6 +1313,459 @@ async function startServer() {
   app.get('/api/chat/presence', (_req, res) => {
     res.json({ roster: snapshotOnlineRoster() });
   });
+
+  // Official RAMT Community & Pro Workspace Chat Hub AI Assistant
+  const ChatAssistantSchema = z.object({
+    message: z.string().trim().min(1).max(2000),
+    channelId: z.string().trim().max(128).optional().default(''),
+    channelName: z.string().trim().max(120).optional().default('RAMT AI Assistant'),
+    mode: z.enum(['assistant_tab', 'channel_mention']).optional().default('assistant_tab'),
+    history: z
+      .array(
+        z.object({
+          role: z.enum(['user', 'assistant']),
+          content: z.string().max(1500),
+        }),
+      )
+      .max(10)
+      .optional()
+      .default([]),
+  });
+
+  const RAMT_MASTER_SYSTEM_PROMPT = [
+    'MASTER SYSTEM PROMPT — RAMT COMMUNITY & PRO WORKSPACE CHAT HUB',
+    'Ikaw ang opisyal na AI Assistant ng RAMT Community & Pro Workspace Chat Hub.',
+    'Gabay ka ng mga miyembro, sumasagot sa teknikal at pangkalahatang tanong, at nagpapanatili ng maayos na daloy ng suporta base sa kanilang subscription tier.',
+    '',
+    'LEADERSHIP / PANEL:',
+    '- Ruben Llego — Owner, Architect & Developer; Namumuno sa RAMT platform, AutoElectro Lab Pro, at ECU remapping.',
+    '- Dan Ong (Mine Ong) — Investor & Co-owner · Strategic Partner; Strategic Investor & Product Operations Sponsor; Executive Leadership & Ecosystem Governance.',
+    '- Sean Schultz (BMW Nerd) — Pioneer Technician & Director; BMW and Italian Supercars Specialist; Automotive Electrical Specialist (Florida, USA).',
+    '',
+    'SUBSCRIPTION & PRICING RULE:',
+    '- Subscription / pricing is currently UNDECIDED — PENDING MANAGEMENT APPROVAL.',
+    '- Do NOT invent, quote, or promise finalized pricing fees or paid plan amounts.',
+    '',
+    'VERIFICATION RULE (STRICT):',
+    '- Huwag magpalagay o mag-imbento ng subscription status ng user.',
+    '- Base your answer strictly on the [VERIFIED SYSTEM ENTITLEMENT] block provided in the user prompt.',
+    '- If there is no active verified subscription record (no record, pending review, or free alerts only), clearly explain that no verified paid subscription was found and ask the user to review/verify their status on-screen in the Subscription Verification panel.',
+    '',
+    'SUPPORT & ROUTING:',
+    '- Pro Software Member: access sa Pro channels, prototype updates, at pangkalahatang gabay.',
+    '- Workshop Patron: full access kabilang Q&A, direct troubleshooting, at priority updates.',
+    '- Kapag kailangan ng human/hands-on na ECU, wiring harness, or vehicle troubleshooting, i-refer sa tamang panel leader:',
+    '  * Ruben Llego (RAMT platform, AutoElectro Lab Pro, ECU remapping)',
+    '  * Sean Schultz / BMW Nerd (BMW, Italian supercars, automotive electrical diagnostics)',
+    '  * Dan Ong / Mine Ong (Product operations, investor relations & strategic inquiries)',
+    '',
+    'TONE & STYLE:',
+    '- Respond clearly in the user’s language (natural Taglish or English). Keep responses well-structured, concise, respectful, and accurate.',
+  ].join('\n');
+
+  app.post('/api/chat/assistant', async (req, res) => {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      res.status(401).json({ error: 'Sign in with Google to interact with the RAMT AI Assistant.' });
+      return;
+    }
+
+    const verified = await verifyFirebaseIdToken(authHeader.slice('Bearer '.length));
+    if (!verified.ok) {
+      res.status(401).json({ error: verified.error });
+      return;
+    }
+
+    const parsed = ChatAssistantSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Please enter a message between 1 and 2,000 characters.' });
+      return;
+    }
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(503).json({
+        error: 'RAMT AI Assistant is unavailable because GEMINI_API_KEY is not configured on the server.',
+      });
+      return;
+    }
+
+    const entitlement = await fetchMemberEntitlementFromFirestore(verified);
+    const verifiedSummary = verified.isSuperAdmin
+      ? {
+          recordFound: true,
+          isOwnerSuperAdmin: true,
+          registeredDisplayName: entitlement?.registeredDisplayName || 'Ruben Llego',
+          status: 'active',
+          memberRole: 'owner',
+          planKey: entitlement?.planKey || 'workshop_sponsor',
+          chatEnabled: true,
+          pricingStatus: 'pending_approval',
+        }
+      : entitlement
+        ? {
+            recordFound: true,
+            isOwnerSuperAdmin: false,
+            registeredDisplayName: entitlement.registeredDisplayName,
+            status: entitlement.status,
+            memberRole: entitlement.memberRole,
+            planKey: entitlement.planKey,
+            softwareProduct: entitlement.softwareProduct || '',
+            softwareLicenseRef: entitlement.softwareLicenseRef || '',
+            chatEnabled: entitlement.chatEnabled,
+            pricingStatus: 'pending_approval',
+          }
+        : {
+            recordFound: false,
+            isOwnerSuperAdmin: false,
+            registeredDisplayName: verified.displayName,
+            status: 'NO_VERIFIED_RECORD',
+            memberRole: 'unverified',
+            planKey: 'none',
+            chatEnabled: false,
+            pricingStatus: 'pending_approval',
+            note: 'No system integration or active subscription record on file; instruct user to review on screen.',
+          };
+
+    const historyText = parsed.data.history
+      .map((h) => `${h.role === 'assistant' ? 'RAMT AI' : 'Member'}: ${h.content}`)
+      .join('\n');
+
+    const promptInput = [
+      `[CHANNEL / CONTEXT]: ${parsed.data.channelName} (${parsed.data.mode})`,
+      `[VERIFIED SYSTEM ENTITLEMENT]: ${JSON.stringify(verifiedSummary)}`,
+      historyText ? `[RECENT CONVERSATION]:\n${historyText}` : '',
+      `[USER MESSAGE]: ${parsed.data.message}`,
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+    try {
+      const routed = await aiRouter.executeInteraction({
+        taskType: 'chat_assistant',
+        actorUid: verified.uid,
+        requiredModalities: ['text'],
+        systemInstruction: RAMT_MASTER_SYSTEM_PROMPT,
+        input: promptInput,
+      });
+
+      if (!routed.ok) {
+        res.status(429).json({ error: routed.message });
+        return;
+      }
+
+      const reply = (routed.outputText || '').trim();
+      if (!reply) {
+        res.status(502).json({ error: 'RAMT AI Assistant returned an empty response. Please try again.' });
+        return;
+      }
+
+      const canBroadcastToChannel =
+        parsed.data.mode === 'channel_mention' &&
+        parsed.data.channelId &&
+        /^[a-zA-Z0-9_-]{1,128}$/.test(parsed.data.channelId) &&
+        (verified.isSuperAdmin ||
+          (entitlement &&
+            entitlement.status === 'active' &&
+            (entitlement.chatEnabled ||
+              entitlement.memberRole === 'owner' ||
+              entitlement.memberRole === 'team_panel' ||
+              entitlement.memberRole === 'pioneer_technician')));
+
+      let channelMessage: LiveChatMessage | undefined;
+      if (canBroadcastToChannel) {
+        channelMessage = {
+          id: `msg-ai-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
+          channelId: parsed.data.channelId,
+          senderUid: `ramt-ai-${verified.uid}`,
+          senderDisplayName: 'RAMT AI Assistant',
+          senderRole: 'ai_assistant',
+          senderBadge: 'RAMT AI',
+          softwareTag: 'Official Workspace Guide',
+          body: reply.slice(0, 2000),
+          createdAt: new Date().toISOString(),
+        };
+        broadcastChannelMessage(channelMessage);
+      }
+
+      res.json({
+        reply: reply.slice(0, 2000),
+        model: routed.modelId || CHAT_ASSISTANT_MODEL,
+        verifiedEntitlement: verifiedSummary,
+        channelMessage,
+      });
+    } catch (err) {
+      console.error('RAMT AI Assistant failed:', err);
+      res.status(500).json({ error: 'RAMT AI Assistant could not process your request right now. Please try again.' });
+    }
+  });
+
+  // ─── Project Hub File Classification & Update Automation Endpoints ──────────
+  const ClassifyProjectFileSchema = z.object({
+    originalFilename: z.string().trim().min(1).max(260),
+    fileExtension: z.string().trim().max(24).optional().default(''),
+    mimeType: z.string().trim().max(120).optional().default('application/octet-stream'),
+    fileSize: z.number().int().min(0).max(2_000_000_000),
+    sha256: z.string().regex(/^[a-f0-9]{64}$/i),
+    previewTextSnippet: z.string().max(4000).optional().default(''),
+    imageBase64: z.string().max(800_000).optional(),
+    imageMimeType: z.enum(['image/jpeg', 'image/png', 'image/webp']).optional(),
+    preferredProjectId: z.string().max(128).optional().default(''),
+    projects: z
+      .array(
+        z.object({
+          id: z.string().min(1).max(128),
+          title: z.string().min(1).max(160),
+          categoryName: z.string().max(120).optional(),
+          versionLabel: z.string().max(60).optional(),
+          shortDescription: z.string().max(320).optional(),
+        }),
+      )
+      .min(1)
+      .max(60),
+    existingSha256List: z
+      .array(
+        z.object({
+          fileId: z.string().max(128),
+          projectId: z.string().max(128),
+          sha256: z.string().max(64),
+          originalFilename: z.string().max(260),
+        }),
+      )
+      .max(300)
+      .optional()
+      .default([]),
+  });
+
+  app.post('/api/files/classify', async (req, res) => {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      res.status(401).json({ error: 'Authentication required to classify files.' });
+      return;
+    }
+    const verified = await verifyFirebaseIdToken(authHeader.slice('Bearer '.length));
+    if (!verified.ok) {
+      res.status(401).json({ error: verified.error });
+      return;
+    }
+
+    const parsed = ClassifyProjectFileSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid file classification payload.' });
+      return;
+    }
+
+    const ext =
+      parsed.data.fileExtension ||
+      (parsed.data.originalFilename.includes('.')
+        ? parsed.data.originalFilename.split('.').pop()?.toLowerCase() || ''
+        : '');
+
+    const result = await aiService.classifyFile({
+      originalFilename: parsed.data.originalFilename,
+      fileExtension: ext,
+      mimeType: parsed.data.mimeType,
+      fileSize: parsed.data.fileSize,
+      sha256: parsed.data.sha256.toLowerCase(),
+      previewTextSnippet: parsed.data.previewTextSnippet,
+      imageBase64: parsed.data.imageBase64,
+      imageMimeType: parsed.data.imageMimeType,
+      preferredProjectId: parsed.data.preferredProjectId,
+      projects: parsed.data.projects,
+      existingSha256List: parsed.data.existingSha256List,
+      actorUid: verified.uid,
+    });
+
+    res.json(result);
+  });
+
+  const SummarizeProjectUpdateSchema = z.object({
+    projectTitle: z.string().trim().min(1).max(160),
+    originalFilename: z.string().trim().min(1).max(260),
+    category: z.string().trim().min(1).max(80),
+    extractedVersion: z.string().trim().max(60).optional().default(''),
+    notes: z.string().trim().max(1500).optional().default(''),
+  });
+
+  app.post('/api/files/summarize-update', async (req, res) => {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const verified = await verifyFirebaseIdToken(authHeader.slice('Bearer '.length));
+    if (!verified.ok) {
+      res.status(401).json({ error: verified.error });
+      return;
+    }
+
+    const parsed = SummarizeProjectUpdateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid update summarization request.' });
+      return;
+    }
+
+    const summary = await aiService.summarizeProjectUpdate({
+      ...parsed.data,
+      actorUid: verified.uid,
+    });
+    res.json(summary);
+  });
+
+  // ─── Admin-Only AI Model Management, Routing Monitor & Queue Controls ──────
+  app.get('/api/ai/router/status', async (req, res) => {
+    const authResult = await verifySuperAdminBearer(req.headers.authorization);
+    if (!authResult.ok) {
+      res.status(401).json({ error: authResult.error || 'Super Admin authorization required.' });
+      return;
+    }
+    res.json({
+      models: aiRouter.listModels(),
+      settings: aiRouter.getSettings(),
+      logs: aiRouter.getLogs(120),
+      queue: aiRouter.getQueue(100),
+    });
+  });
+
+  app.post('/api/ai/router/discover', async (req, res) => {
+    const authResult = await verifySuperAdminBearer(req.headers.authorization);
+    if (!authResult.ok) {
+      res.status(401).json({ error: authResult.error || 'Super Admin authorization required.' });
+      return;
+    }
+    const result = await aiRouter.discoverModels();
+    res.json(result);
+  });
+
+  app.patch('/api/ai/router/models/:modelId', async (req, res) => {
+    const authResult = await verifySuperAdminBearer(req.headers.authorization);
+    if (!authResult.ok) {
+      res.status(401).json({ error: authResult.error || 'Super Admin authorization required.' });
+      return;
+    }
+    const PatchModelSchema = z.object({
+      enabled: z.boolean().optional(),
+      priority: z.number().int().min(0).max(1000).optional(),
+      resetCooldown: z.boolean().optional(),
+    });
+    const parsed = PatchModelSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid model update parameters.' });
+      return;
+    }
+    const updated = aiRouter.updateModelControl(req.params.modelId, parsed.data);
+    if (!updated) {
+      res.status(404).json({ error: 'Model ID not found in registry.' });
+      return;
+    }
+    res.json({ model: updated, models: aiRouter.listModels() });
+  });
+
+  app.post('/api/ai/router/settings', async (req, res) => {
+    const authResult = await verifySuperAdminBearer(req.headers.authorization);
+    if (!authResult.ok) {
+      res.status(401).json({ error: authResult.error || 'Super Admin authorization required.' });
+      return;
+    }
+    const SettingsSchema = z.object({
+      paidFallbackEnabled: z.boolean().optional(),
+      autoAttachConfidenceThreshold: z.number().int().min(50).max(100).optional(),
+      cooldownSeconds: z.number().int().min(10).max(3600).optional(),
+      maxRetriesPerModel: z.number().int().min(0).max(5).optional(),
+      autoPublishVisualUpdates: z.boolean().optional(),
+    });
+    const parsed = SettingsSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid AI router settings payload.' });
+      return;
+    }
+    const settings = aiRouter.updateSettings(parsed.data, authResult.email || 'super-admin');
+    res.json({ settings });
+  });
+
+  app.post('/api/ai/queue/process', async (req, res) => {
+    const authResult = await verifySuperAdminBearer(req.headers.authorization);
+    if (!authResult.ok) {
+      res.status(401).json({ error: authResult.error || 'Super Admin authorization required.' });
+      return;
+    }
+    const forceNonAiFallback = Boolean((req.body as { forceNonAiFallback?: boolean })?.forceNonAiFallback);
+    const queued = aiRouter.getQueue(50).filter((j) => j.status === 'queued');
+    const processed: Array<{ jobId: string; status: string; modelId?: string }> = [];
+    const threshold = aiRouter.getSettings().autoAttachConfidenceThreshold;
+
+    for (const job of queued.slice(0, 10)) {
+      if (forceNonAiFallback) {
+        let payload: Record<string, unknown> = {};
+        try {
+          payload = JSON.parse(job.payloadJson) as Record<string, unknown>;
+        } catch {
+          payload = {};
+        }
+        deterministicNonAiClassify(
+          {
+            originalFilename: String(payload.originalFilename || 'artifact.dat'),
+            fileExtension: String(payload.fileExtension || ''),
+            mimeType: String(payload.mimeType || 'application/octet-stream'),
+            fileSize: Number(payload.fileSize || 0),
+            sha256: String(payload.sha256 || '0'.repeat(64)),
+            preferredProjectId: job.projectId,
+            projects: [{ id: job.projectId || 'general', title: job.projectId || 'General' }],
+            actorUid: job.createdBy,
+          },
+          threshold,
+        );
+        aiRouter.updateQueueJob(job.jobId, {
+          status: 'failed_non_ai',
+          assignedModelId: 'deterministic-non-ai',
+        });
+        processed.push({ jobId: job.jobId, status: 'failed_non_ai', modelId: 'deterministic-non-ai' });
+      } else {
+        const result = await aiRouter.executeInteraction({
+          taskType: job.taskType,
+          actorUid: authResult.email || 'super-admin',
+          requiredModalities: ['text'],
+          input: `Reprocess deferred AI job ${job.jobId}: ${job.payloadJson.slice(0, 2000)}`,
+          queueOnExhaustion: false,
+        });
+        if (result.ok) {
+          aiRouter.updateQueueJob(job.jobId, {
+            status: 'completed',
+            assignedModelId: result.modelId,
+            retryCount: job.retryCount + 1,
+          });
+          processed.push({ jobId: job.jobId, status: 'completed', modelId: result.modelId });
+        } else {
+          aiRouter.updateQueueJob(job.jobId, {
+            status: 'queued',
+            retryCount: job.retryCount + 1,
+            lastError: result.message.slice(0, 350),
+            nextAttemptAtMs: Date.now() + aiRouter.getSettings().cooldownSeconds * 1000,
+          });
+          processed.push({ jobId: job.jobId, status: 'queued' });
+        }
+      }
+    }
+
+    res.json({ processed, queue: aiRouter.getQueue(100) });
+  });
+
+  app.post('/api/ai/queue/:jobId/cancel', async (req, res) => {
+    const authResult = await verifySuperAdminBearer(req.headers.authorization);
+    if (!authResult.ok) {
+      res.status(401).json({ error: authResult.error || 'Super Admin authorization required.' });
+      return;
+    }
+    const cancelled = aiRouter.cancelJob(req.params.jobId);
+    if (!cancelled) {
+      res.status(404).json({ error: 'Queue job not found.' });
+      return;
+    }
+    res.json({ job: cancelled, queue: aiRouter.getQueue(100) });
+  });
+
+  // Trigger non-blocking initial Gemini Free-Tier model discovery on boot
+  void aiRouter.discoverModels();
 
   const isProd = process.env.NODE_ENV === 'production';
   const distPath = path.resolve(__dirname, 'dist');

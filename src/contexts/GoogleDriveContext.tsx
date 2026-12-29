@@ -36,6 +36,7 @@ export interface GoogleDriveContextValue {
   syncStep: string;
   lastSyncReport: FullDriveSyncReport | null;
   connectDrive: () => Promise<string | null>;
+  connectWorkspaceDrive: () => Promise<string | null>;
   disconnectDrive: () => void;
   ensureFolders: (tokenOverride?: string) => Promise<DriveHubFolderTree | null>;
   syncAllToDrive: () => Promise<FullDriveSyncReport | null>;
@@ -160,6 +161,39 @@ export const GoogleDriveProvider: React.FC<{ children: React.ReactNode }> = ({ c
       setInMemoryDriveToken(token);
       setNeedsReconnect(false);
       setFolders(null);
+      return token;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to connect Google Drive.';
+      if (msg.includes('popup-closed-by-user')) {
+        setError('Google Drive sign-in popup was closed before finishing.');
+      } else if (msg.includes('popup-blocked')) {
+        setError('Browser blocked the sign-in popup. Allow popups for this site and try again.');
+      } else {
+        setError(msg);
+      }
+      return null;
+    } finally {
+      setConnecting(false);
+    }
+  }, [connecting]);
+
+  const connectWorkspaceDrive = useCallback(async (): Promise<string | null> => {
+    if (connecting) return null;
+    setConnecting(true);
+    setError(null);
+    try {
+      const workspaceDriveProvider = new GoogleAuthProvider();
+      workspaceDriveProvider.setCustomParameters({ prompt: 'consent' });
+      workspaceDriveProvider.addScope('https://www.googleapis.com/auth/drive.file');
+      const cred = await signInWithPopup(auth, workspaceDriveProvider);
+      const oauthCred = GoogleAuthProvider.credentialFromResult(cred);
+      const token = oauthCred?.accessToken || null;
+      if (!token) {
+        setError('Google did not return a Drive upload token. Please allow Drive file permission and retry.');
+        return null;
+      }
+      setInMemoryDriveToken(token);
+      setNeedsReconnect(false);
       return token;
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to connect Google Drive.';
@@ -340,6 +374,7 @@ export const GoogleDriveProvider: React.FC<{ children: React.ReactNode }> = ({ c
         syncStep,
         lastSyncReport,
         connectDrive,
+        connectWorkspaceDrive,
         disconnectDrive,
         ensureFolders,
         syncAllToDrive,

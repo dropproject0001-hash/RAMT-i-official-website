@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import { GoogleAuthProvider, onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
-import { doc, getDoc, setDoc, serverTimestamp } from 'firebase/firestore';
+import { doc, getDoc, setDoc, serverTimestamp, collection, getDocs } from 'firebase/firestore';
 import { auth, db, googleProvider } from '../lib/firebase';
 import { clearInMemoryDriveToken, setInMemoryDriveToken } from '../lib/googleDrive';
 import { SUPER_ADMIN_EMAIL } from '../lib/types';
@@ -94,9 +94,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return;
       }
 
-      const verifiedEmail =
-        nextUser.emailVerified && nextUser.email?.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase();
-      if (verifiedEmail) {
+      const emailLower = nextUser.email?.toLowerCase() || '';
+      const isPrimary = nextUser.emailVerified && emailLower === SUPER_ADMIN_EMAIL.toLowerCase();
+      if (isPrimary) {
         // Grant access immediately without blocking authReady on Firestore network latency
         setIsSuperAdmin(true);
         setAuthReady(true);
@@ -104,10 +104,28 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return;
       }
 
-      // Check if account exists in trusted admins collection
+      // Check if account exists in trusted admins collection by UID or email
       try {
-        const snap = await getDoc(doc(db, 'admins', nextUser.uid));
-        setIsSuperAdmin(nextUser.emailVerified && snap.exists());
+        const uidSnap = await getDoc(doc(db, 'admins', nextUser.uid));
+        if (nextUser.emailVerified && uidSnap.exists() && (uidSnap.data()?.role === 'super_admin' || uidSnap.data()?.role === 'admin')) {
+          setIsSuperAdmin(true);
+          setAuthReady(true);
+          return;
+        }
+        const adminColSnap = await getDocs(collection(db, 'admins'));
+        let foundAdmin = false;
+        adminColSnap.forEach((d) => {
+          const data = d.data();
+          if (
+            nextUser.emailVerified &&
+            typeof data.email === 'string' &&
+            data.email.toLowerCase() === emailLower &&
+            (data.role === 'super_admin' || data.role === 'admin')
+          ) {
+            foundAdmin = true;
+          }
+        });
+        setIsSuperAdmin(foundAdmin);
       } catch {
         setIsSuperAdmin(false);
       } finally {
@@ -143,8 +161,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       // Check database admin override before rejecting
       let allowed = false;
       try {
-        const snap = await getDoc(doc(db, 'admins', cred.user.uid));
-        allowed = cred.user.emailVerified && snap.exists();
+        const uidSnap = await getDoc(doc(db, 'admins', cred.user.uid));
+        if (cred.user.emailVerified && uidSnap.exists() && (uidSnap.data()?.role === 'super_admin' || uidSnap.data()?.role === 'admin')) {
+          allowed = true;
+        } else {
+          const adminColSnap = await getDocs(collection(db, 'admins'));
+          adminColSnap.forEach((d) => {
+            const data = d.data();
+            if (
+              cred.user.emailVerified &&
+              typeof data.email === 'string' &&
+              data.email.toLowerCase() === email &&
+              (data.role === 'super_admin' || data.role === 'admin')
+            ) {
+              allowed = true;
+            }
+          });
+        }
       } catch {
         allowed = false;
       }

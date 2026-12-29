@@ -25,6 +25,8 @@ import {
   ShieldCheck,
   Presentation,
   MessageSquare,
+  Cpu,
+  FileArchive,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useOptionalGoogleDrive } from '../contexts/GoogleDriveContext';
@@ -33,6 +35,8 @@ import { formatBytes } from '../lib/types';
 
 export type AdminSection =
   | 'overview'
+  | 'project-approvals'
+  | 'ai-router'
   | 'ai-updates'
   | 'workspace'
   | 'projects'
@@ -58,6 +62,8 @@ export const ADMIN_NAV_ITEMS: Array<{
   group: string;
 }> = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard, group: 'Headquarters' },
+  { id: 'project-approvals', label: 'Vault & Approvals', icon: FileArchive, group: 'Headquarters' },
+  { id: 'ai-router', label: 'AI Router & Queue', icon: Cpu, group: 'Headquarters' },
   { id: 'ai-updates', label: 'AI Update Center', icon: ShieldCheck, group: 'Headquarters' },
   { id: 'workspace', label: 'Workspace Studio', icon: Presentation, group: 'Headquarters' },
   { id: 'projects', label: 'Projects', icon: FolderKanban, group: 'Portfolio' },

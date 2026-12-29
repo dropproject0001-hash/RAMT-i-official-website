@@ -3,6 +3,7 @@ import { AuthProvider } from './contexts/AuthContext';
 import { ToastProvider } from './contexts/ToastContext';
 import { VisualConfigProvider } from './contexts/VisualConfigContext';
 import { ThemeProvider } from './contexts/ThemeContext';
+import { GoogleDriveProvider } from './contexts/GoogleDriveContext';
 import { SoundProvider } from './contexts/SoundContext';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { PublicLayout } from './components/PublicLayout';
@@ -26,9 +27,10 @@ export default function App() {
       <AuthProvider>
         <ToastProvider>
           <ThemeProvider>
-            <VisualConfigProvider>
-              <SoundProvider>
-            <BrowserRouter>
+            <GoogleDriveProvider>
+              <VisualConfigProvider>
+                <SoundProvider>
+              <BrowserRouter>
               <Routes>
                 {/* Environment B — Public Innovation Hub */}
                 <Route element={<PublicLayout />}>
@@ -57,6 +59,7 @@ export default function App() {
             </BrowserRouter>
               </SoundProvider>
             </VisualConfigProvider>
+            </GoogleDriveProvider>
           </ThemeProvider>
         </ToastProvider>
       </AuthProvider>

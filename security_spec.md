@@ -21,3 +21,10 @@
 10. Public visitor listing `/inquiries` or `/media_assets` → DENIED.
 11. Client-forged timestamp `{ createdAt: "2020-01-01T00:00:00Z" }` on create → DENIED.
 12. Modifying immutable `actorUid` or deleting entries in `/activity_logs` → DENIED.
+
+## 3. Project Hub & AI Routing Extension Invariants
+1. **Binary & Restricted Asset Protection**: Non-admin members cannot force `classificationStatus == 'auto_attached'` when `isBinaryProtected == true`, nor auto-publish `public` album entries for restricted PDFs/documents.
+2. **Admin-Only AI Governance**: `/ai_model_registry`, `/ai_routing_logs`, and `/ai_routing_settings` are strictly readable and writable by verified Super Admins (`isSuperAdmin()`), never ordinary members.
+3. **Immutable Version Lineage**: `/project_file_versions` cannot be updated after creation (`allow update: if false`), and permanent deletes on files, versions, albums, or approvals require `isSuperAdmin()`.
+4. **Parent Project Referential Integrity**: Creating a `project_files`, `project_file_versions`, `project_album_entries`, or `project_timeline_events` record requires an existing `/projects/{projectId}` document.
+5. **PII Isolation**: Project repository files, versions, timeline events, routing logs, and queue jobs never store user email addresses in readable shared fields.

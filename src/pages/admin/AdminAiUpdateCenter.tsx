@@ -94,7 +94,7 @@ export const AdminAiUpdateCenter: React.FC<AdminAiUpdateCenterProps> = ({
   documents,
   onRefresh,
 }) => {
-  const { user } = useAuth();
+  const { user, isSuperAdmin } = useAuth();
   const drive = useGoogleDrive();
   const toast = useToast();
 
@@ -104,6 +104,7 @@ export const AdminAiUpdateCenter: React.FC<AdminAiUpdateCenterProps> = ({
   const [scanNotes, setScanNotes] = useState(true);
   const [ownerNotes, setOwnerNotes] = useState('');
   const [preferredProjectId, setPreferredProjectId] = useState('');
+  const [updatePromptInstruction, setUpdatePromptInstruction] = useState('');
   const [scanning, setScanning] = useState(false);
   const [scanStage, setScanStage] = useState('');
   const [scanError, setScanError] = useState<string | null>(null);
@@ -113,6 +114,18 @@ export const AdminAiUpdateCenter: React.FC<AdminAiUpdateCenterProps> = ({
   const [classFilter, setClassFilter] = useState<'ALL' | AiUpdateClassification>('ALL');
   const [projectFilter, setProjectFilter] = useState<string>('ALL');
   const [searchTerm, setSearchTerm] = useState('');
+
+  if (!isSuperAdmin) {
+    return (
+      <div className="rounded-xl border border-red-500/30 bg-[#11151D] p-8 text-center space-y-4">
+        <ShieldAlert className="mx-auto h-12 w-12 text-red-400" />
+        <h2 className="font-display text-xl font-bold text-[#F1F5FA]">Super Admin Access Required</h2>
+        <p className="text-sm text-[#93A0B4] max-w-md mx-auto">
+          System and software updates can only be accessed and published by verified Super Admins. Free-tier, Pro, and Workshop Patron members can submit inquiries and attach zip archives or screenshots inside the Chat Hub.
+        </p>
+      </div>
+    );
+  }
 
   // Modal & confirmation states
   const [selectedRecord, setSelectedRecord] = useState<AiUpdateRecord | null>(null);
@@ -281,6 +294,7 @@ export const AdminAiUpdateCenter: React.FC<AdminAiUpdateCenterProps> = ({
             projects: projectSummaries,
             driveFiles: driveFilesPayload,
             ownerNotes: notesText,
+            promptInstruction: updatePromptInstruction.trim(),
             preferredProjectId,
             existingTitles: [
               ...updates.map((u) => u.title),
@@ -929,6 +943,24 @@ export const AdminAiUpdateCenter: React.FC<AdminAiUpdateCenterProps> = ({
               <span className="text-[#6E7C91]">Parse pasted engineering notes or changelog entries.</span>
             </span>
           </label>
+        </div>
+
+        {/* Dedicated Prompt Instruction Container for One-Button Update Upload */}
+        <div className="rounded-lg border border-[#252D3C] bg-[#0B0E14] p-4 space-y-2">
+          <label htmlFor="update-prompt-instruction" className="block text-xs font-semibold text-[#52A0FF] uppercase tracking-wider">
+            One-Button Update Prompt Instructions &amp; Changelog Policy
+          </label>
+          <p className="text-xs text-[#93A0B4]">
+            Provide specific generation instructions, changelog directives, or version tagging rules for the One-Button update analyzer.
+          </p>
+          <textarea
+            id="update-prompt-instruction"
+            rows={2}
+            value={updatePromptInstruction}
+            onChange={(e) => setUpdatePromptInstruction(e.target.value)}
+            placeholder="e.g. Prioritize ECU remapping telemetry v1.2 updates, classify technical patches under Tier 2 Organizer, and enforce strict release validation."
+            className="w-full rounded-md border border-[#252D3C] bg-[#07090D] px-3 py-2 text-xs text-[#E8ECF2] placeholder:text-[#4E5C72] focus:border-[#2E8BFF] focus:outline-none"
+          />
         </div>
 
         {/* Owner Notes Input */}

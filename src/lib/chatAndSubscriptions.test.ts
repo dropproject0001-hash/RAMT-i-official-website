@@ -4,9 +4,14 @@ import {
   appendUniqueMessage,
   canAccessChannel,
   canUseChatHub,
+  DEFAULT_SUBSCRIPTION_PLANS,
   deriveRoleFromPlan,
   formatCurrencyCents,
+  getChatRoleLabel,
+  getVerificationDisplayState,
+  isPricingPending,
   isValidReceiptFormat,
+  PANEL_DIRECTORY_PROFILES,
   partitionOnlineRoster,
   sanitizeRegisteredName,
 } from './chatAndSubscriptions.ts';
@@ -23,6 +28,10 @@ test('canUseChatHub enforces active chat subscription or staff/admin status', ()
   assert.equal(canUseChatHub(null, true), true);
   assert.equal(
     canUseChatHub({ status: 'active', chatEnabled: false, memberRole: 'member' }, false),
+    false,
+  );
+  assert.equal(
+    canUseChatHub({ status: 'pending', chatEnabled: true, memberRole: 'pro_member' }, false),
     false,
   );
   assert.equal(
@@ -88,11 +97,12 @@ test('deriveRoleFromPlan, sanitizeRegisteredName, receipt validation, and roster
   assert.equal(sanitizeRegisteredName('  Shop Bay 04  '), 'Shop Bay 04');
   assert.equal(isValidReceiptFormat('ramti_sub_918273abcdef_01'), true);
   assert.equal(isValidReceiptFormat('invalid'), false);
+  assert.equal(getChatRoleLabel('ai_assistant'), 'RAMT AI');
 
   const grouped = partitionOnlineRoster([
     {
       uid: 'u1',
-      registeredDisplayName: 'BMW Nerd',
+      registeredDisplayName: 'Sean Schultz (BMW Nerd)',
       memberRole: 'pioneer_technician',
       badgeLabel: 'PIONEER TECH',
       channelId: 'c1',
@@ -107,4 +117,52 @@ test('deriveRoleFromPlan, sanitizeRegisteredName, receipt validation, and roster
   ]);
   assert.equal(grouped.leadershipAndPioneers.length, 1);
   assert.equal(grouped.subscribersAndMembers.length, 1);
+});
+
+test('Leadership roster, pending approval pricing, and verification status display', () => {
+  const names = PANEL_DIRECTORY_PROFILES.map((p) => p.name);
+  assert.deepEqual(names, [
+    'Ruben Llego',
+    'Dan Ong (Mine Ong)',
+    'Sean Schultz (BMW Nerd)',
+  ]);
+
+  const freePlan = DEFAULT_SUBSCRIPTION_PLANS.find((p) => p.tierKey === 'free_updates')!;
+  const proPlan = DEFAULT_SUBSCRIPTION_PLANS.find((p) => p.tierKey === 'pro_software')!;
+  assert.equal(isPricingPending(freePlan), false);
+  assert.equal(isPricingPending(proPlan), true);
+  assert.equal(
+    isPricingPending({ tierKey: 'pro_software', pricingStatus: 'approved', amountCents: 2900 }),
+    false,
+  );
+
+  assert.equal(getVerificationDisplayState(null, true).kind, 'owner_verified');
+  assert.equal(getVerificationDisplayState(null, false).kind, 'unverified');
+  assert.equal(
+    getVerificationDisplayState(
+      {
+        status: 'pending',
+        chatEnabled: false,
+        memberRole: 'pro_member',
+        planKey: 'pro_software',
+        registeredDisplayName: 'Marco Workshop',
+        softwareLicenseRef: 'AELP-101',
+      },
+      false,
+    ).kind,
+    'pending_review',
+  );
+  assert.equal(
+    getVerificationDisplayState(
+      {
+        status: 'active',
+        chatEnabled: true,
+        memberRole: 'pro_member',
+        planKey: 'pro_software',
+        registeredDisplayName: 'Marco Workshop',
+      },
+      false,
+    ).canLiveChat,
+    true,
+  );
 });

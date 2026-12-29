@@ -73,6 +73,8 @@ export interface ProjectRecord {
   specs?: TechSpecItem[];
   milestones?: MilestoneItem[];
   videos?: VideoDemoItem[];
+  ownerName?: string;
+  authorizedEmails?: string[];
   internalNotes?: string;
   order: number;
   createdBy: string;
@@ -310,8 +312,10 @@ export type ChatMemberRole =
   | 'pro_member'
   | 'donator'
   | 'subscriber'
-  | 'member';
+  | 'member'
+  | 'ai_assistant';
 export type ChatChannelAccess = 'all_subscribers' | 'pro_and_donators' | 'team_and_pioneers';
+export type PricingApprovalStatus = 'pending_approval' | 'approved';
 
 export interface SubscriptionPlanRecord {
   id: string;
@@ -321,6 +325,7 @@ export interface SubscriptionPlanRecord {
   amountCents: number;
   currency: 'USD' | 'PHP';
   billingInterval: SubscriptionInterval;
+  pricingStatus?: PricingApprovalStatus;
   tagline?: string;
   perks?: string[];
   unlocksChatHub: boolean;
@@ -386,6 +391,184 @@ export interface OnlineChatMember {
   softwareProduct?: string;
   specialty?: string;
   channelId: string;
+}
+
+export type ProjectFileCategory =
+  | 'firmware'
+  | 'binary_ecu'
+  | 'diagnostics'
+  | 'documentation'
+  | 'media_screenshot'
+  | 'media_video'
+  | 'software_build'
+  | 'archive'
+  | 'general';
+
+export type ProjectFileClassificationStatus =
+  | 'auto_attached'
+  | 'pending_admin'
+  | 'approved'
+  | 'rejected'
+  | 'queued_ai';
+
+export type ProjectVisibilityTier =
+  | 'public'
+  | 'member'
+  | 'pro_member'
+  | 'internal'
+  | 'restricted';
+
+export interface ProjectFileRecord {
+  id: string;
+  fileId: string;
+  originalFilename: string;
+  suggestedTitle?: string;
+  fileExtension?: string;
+  fileType: string;
+  fileSize: number;
+  uploadedAt?: unknown;
+  uploaderId: string;
+  uploaderName: string;
+  projectId: string;
+  projectTitle?: string;
+  category: ProjectFileCategory;
+  storageProvider: 'google_drive' | 'external_ref';
+  storageRef: string;
+  driveFileId?: string;
+  driveFolderId?: string;
+  checksumSha256: string;
+  versionNumber: number;
+  versionId: string;
+  classificationStatus: ProjectFileClassificationStatus;
+  confidenceScore: number;
+  aiDescription?: string;
+  aiRationale?: string;
+  aiExtractedVersion?: string;
+  duplicateOfFileId?: string;
+  visibility: ProjectVisibilityTier;
+  isBinaryProtected: boolean;
+  albumEntryId?: string;
+  createdBy: string;
+  updatedBy: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface ProjectFileVersionRecord {
+  id: string;
+  fileId: string;
+  projectId: string;
+  versionNumber: number;
+  originalFilename: string;
+  fileSize: number;
+  checksumSha256: string;
+  storageProvider: 'google_drive' | 'external_ref';
+  storageRef: string;
+  driveFileId?: string;
+  uploadedBy: string;
+  uploaderName: string;
+  changeSummary?: string;
+  createdAt?: unknown;
+}
+
+export type ProjectAlbumMediaType =
+  | 'image'
+  | 'screenshot'
+  | 'video'
+  | 'pdf'
+  | 'doc'
+  | 'milestone';
+
+export type ProjectDevelopmentStage =
+  | 'Concept'
+  | 'In Development'
+  | 'Prototype'
+  | 'Release Candidate'
+  | 'Production'
+  | 'Maintenance';
+
+export interface ProjectAlbumEntryRecord {
+  id: string;
+  projectId: string;
+  projectTitle?: string;
+  title: string;
+  description?: string;
+  mediaType: ProjectAlbumMediaType;
+  previewUrl?: string;
+  storageRef?: string;
+  relatedFileIds?: string[];
+  projectVersion?: string;
+  developmentStage: ProjectDevelopmentStage;
+  visibility: ProjectVisibilityTier;
+  publicationStatus: 'draft' | 'published' | 'archived';
+  uploadedBy: string;
+  uploadedByName: string;
+  approvedBy?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type ProjectTimelineEventType =
+  | 'upload'
+  | 'version'
+  | 'album_entry'
+  | 'ai_classification'
+  | 'approval'
+  | 'milestone';
+
+export interface ProjectTimelineEventRecord {
+  id: string;
+  projectId: string;
+  eventType: ProjectTimelineEventType;
+  title: string;
+  description?: string;
+  actorId: string;
+  actorName: string;
+  relatedFileId?: string;
+  relatedAlbumEntryId?: string;
+  versionNumber?: number;
+  visibility: ProjectVisibilityTier;
+  createdAt?: unknown;
+}
+
+export type ProjectApprovalRequestType =
+  | 'low_confidence_file'
+  | 'duplicate_file'
+  | 'ambiguous_project'
+  | 'album_publication'
+  | 'binary_verification'
+  | 'ai_update_proposal';
+
+export interface ProjectApprovalRequestRecord {
+  id: string;
+  requestType: ProjectApprovalRequestType;
+  status: 'pending' | 'approved' | 'rejected';
+  projectId?: string;
+  targetFileId?: string;
+  targetAlbumEntryId?: string;
+  suggestedProjectId?: string;
+  suggestedCategory?: string;
+  suggestedFilename?: string;
+  confidenceScore?: number;
+  aiSummary?: string;
+  rationale?: string;
+  requestedBy: string;
+  requestedByName: string;
+  reviewedBy?: string;
+  reviewNotes?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface AiRoutingSettingsRecord {
+  id?: string;
+  paidFallbackEnabled: boolean;
+  autoAttachConfidenceThreshold: number;
+  cooldownSeconds: number;
+  maxRetriesPerModel: number;
+  autoPublishVisualUpdates: boolean;
+  updatedBy: string;
+  updatedAt?: unknown;
 }
 
 export function slugify(input: string): string {

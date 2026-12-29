@@ -22,6 +22,7 @@ import {
 import {
   formatCurrencyCents,
   getChatRoleLabel,
+  isPricingPending,
   RAMTI_SOFTWARE_PRODUCTS,
 } from '../../lib/chatAndSubscriptions';
 import { formatUserFacingError } from '../../lib/firestoreErrors';
@@ -30,6 +31,7 @@ import type {
   ChatChannelRecord,
   ChatMemberRole,
   MemberSubscriptionRecord,
+  PricingApprovalStatus,
   SubscriptionPlanRecord,
   SubscriptionTierKey,
 } from '../../lib/types';
@@ -130,6 +132,45 @@ export const AdminChatSubscriptions: React.FC<AdminChatSubscriptionsProps> = ({
     }
   };
 
+  const handleQuickStatusUpdate = async (
+    member: MemberSubscriptionRecord,
+    nextStatus: 'active' | 'pending',
+  ) => {
+    setBusy(true);
+    try {
+      await adminSaveMemberSubscription(
+        {
+          uid: member.uid,
+          email: member.email,
+          registeredDisplayName: member.registeredDisplayName,
+          softwareProduct: member.softwareProduct || RAMTI_SOFTWARE_PRODUCTS[0],
+          softwareLicenseRef: member.softwareLicenseRef || '',
+          specialty: member.specialty || '',
+          planKey: member.planKey,
+          memberRole: member.memberRole,
+          status: nextStatus,
+          amountPaidCents: member.amountPaidCents ?? 0,
+          currency: member.currency || 'USD',
+          chatEnabled: nextStatus === 'active',
+          prototypeAccess: nextStatus === 'active',
+          freeTierUpdatesOptIn: member.freeTierUpdatesOptIn !== false,
+          receiptRef: member.receiptRef,
+        },
+        true,
+      );
+      toast.success(
+        nextStatus === 'active'
+          ? `Approved "${member.registeredDisplayName}" — live Chat Hub unlocked.`
+          : `Set "${member.registeredDisplayName}" back to Pending Review.`,
+      );
+      await onRefresh();
+    } catch (err) {
+      toast.error(formatUserFacingError(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleSaveChannel = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingChannel?.name?.trim()) return;
@@ -197,26 +238,35 @@ export const AdminChatSubscriptions: React.FC<AdminChatSubscriptionsProps> = ({
           Active Subscription Tiers
         </h2>
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-          {plans.map((plan) => (
-            <div key={plan.id} className="rounded-lg border border-[#252D3C] bg-[#11151D] p-4 space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-mono-nums text-[11px] text-[#52A0FF]">{plan.tierKey}</span>
-                <button
-                  type="button"
-                  onClick={() => setEditingPlan({ ...plan })}
-                  className="text-xs text-[#93A0B4] hover:text-white underline"
-                >
-                  Edit
-                </button>
+          {plans.map((plan) => {
+            const pendingPricing = isPricingPending(plan);
+            return (
+              <div key={plan.id} className="rounded-lg border border-[#252D3C] bg-[#11151D] p-4 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono-nums text-[11px] text-[#52A0FF]">{plan.tierKey}</span>
+                  <button
+                    type="button"
+                    onClick={() => setEditingPlan({ ...plan })}
+                    className="text-xs text-[#93A0B4] hover:text-white underline"
+                  >
+                    Edit
+                  </button>
+                </div>
+                <div className="font-display text-base font-semibold text-[#F1F5FA]">{plan.name}</div>
+                {pendingPricing ? (
+                  <div className="font-mono-nums text-xs font-semibold text-amber-300">
+                    Pending Management Approval
+                  </div>
+                ) : (
+                  <div className="font-mono-nums text-lg font-bold text-[#22D3EE]">
+                    {formatCurrencyCents(plan.amountCents, plan.currency)}{' '}
+                    <span className="text-xs font-normal text-[#93A0B4]">{plan.billingInterval}</span>
+                  </div>
+                )}
+                <p className="text-xs text-[#93A0B4] leading-relaxed">{plan.tagline}</p>
               </div>
-              <div className="font-display text-base font-semibold text-[#F1F5FA]">{plan.name}</div>
-              <div className="font-mono-nums text-lg font-bold text-[#22D3EE]">
-                {formatCurrencyCents(plan.amountCents, plan.currency)}{' '}
-                <span className="text-xs font-normal text-[#93A0B4]">{plan.billingInterval}</span>
-              </div>
-              <p className="text-xs text-[#93A0B4] leading-relaxed">{plan.tagline}</p>
-            </div>
-          ))}
+            );
+          })}
         </div>
       </section>
 
@@ -291,11 +341,46 @@ export const AdminChatSubscriptions: React.FC<AdminChatSubscriptionsProps> = ({
                       {m.planKey} · {formatCurrencyCents(m.amountPaidCents, m.currency)}
                     </td>
                     <td className="px-4 py-3 text-xs">
-                      <span className={m.chatEnabled && m.status === 'active' ? 'text-emerald-400' : 'text-[#6E7C91]'}>
-                        {m.status !== 'active' ? m.status : m.chatEnabled ? 'Unlocked' : 'Alerts Only'}
+                      <span
+                        className={
+                          m.status === 'pending'
+                            ? 'text-amber-300 font-semibold'
+                            : m.chatEnabled && m.status === 'active'
+                              ? 'text-emerald-400'
+                              : 'text-[#6E7C91]'
+                        }
+                      >
+                        {m.status === 'pending'
+                          ? 'Pending Review'
+                          : m.status !== 'active'
+                            ? m.status
+                            : m.chatEnabled
+                              ? 'Unlocked'
+                              : 'Alerts Only'}
                       </span>
                     </td>
                     <td className="px-4 py-3 text-right space-x-2 whitespace-nowrap">
+                      {m.status === 'pending' ? (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleQuickStatusUpdate(m, 'active')}
+                          className="text-xs font-semibold text-emerald-400 hover:underline disabled:opacity-50"
+                        >
+                          Approve
+                        </button>
+                      ) : (
+                        m.memberRole !== 'owner' && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleQuickStatusUpdate(m, 'pending')}
+                            className="text-xs text-amber-300 hover:underline disabled:opacity-50"
+                          >
+                            Set Pending
+                          </button>
+                        )
+                      )}
                       <button
                         type="button"
                         onClick={() => {
@@ -390,15 +475,56 @@ export const AdminChatSubscriptions: React.FC<AdminChatSubscriptionsProps> = ({
 
             <form onSubmit={(e) => void handleSaveMember(e)} className="space-y-3.5">
               {!isExistingMember && (
-                <div>
-                  <label className="block text-xs text-[#93A0B4] mb-1">Firebase User UID *</label>
-                  <input
-                    required
-                    value={editingMember.uid || ''}
-                    onChange={(e) => setEditingMember({ ...editingMember, uid: e.target.value })}
-                    placeholder="Paste user UID from Firebase Auth"
-                    className="w-full rounded-md border border-[#252D3C] bg-[#0B0E14] px-3 py-2 text-xs text-[#E8ECF2] font-mono-nums"
-                  />
+                <div className="space-y-2.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[11px] text-[#93A0B4]">Quick Role Presets:</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEditingMember((prev) => ({
+                          ...prev,
+                          registeredDisplayName: 'Dan Ong (Mine Ong)',
+                          memberRole: 'team_panel',
+                          planKey: 'workshop_sponsor',
+                          specialty: 'Investor & Co-owner · Strategic Investor & Product Operations Sponsor',
+                          status: 'active',
+                          chatEnabled: true,
+                          prototypeAccess: true,
+                        }))
+                      }
+                      className="rounded border border-[#252D3C] bg-[#0B0E14] px-2.5 py-1 text-[11px] text-[#22D3EE] hover:border-[#2E8BFF]"
+                    >
+                      Dan Ong (Co-owner & Partner)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEditingMember((prev) => ({
+                          ...prev,
+                          registeredDisplayName: 'Sean Schultz (BMW Nerd)',
+                          memberRole: 'pioneer_technician',
+                          planKey: 'workshop_sponsor',
+                          specialty: 'Pioneer Technician & Director · BMW & Italian Supercars Specialist',
+                          status: 'active',
+                          chatEnabled: true,
+                          prototypeAccess: true,
+                        }))
+                      }
+                      className="rounded border border-[#252D3C] bg-[#0B0E14] px-2.5 py-1 text-[11px] text-emerald-400 hover:border-[#2E8BFF]"
+                    >
+                      Sean Schultz (BMW Nerd)
+                    </button>
+                  </div>
+                  <div>
+                    <label className="block text-xs text-[#93A0B4] mb-1">Firebase User UID *</label>
+                    <input
+                      required
+                      value={editingMember.uid || ''}
+                      onChange={(e) => setEditingMember({ ...editingMember, uid: e.target.value })}
+                      placeholder="Paste user UID from Firebase Auth"
+                      className="w-full rounded-md border border-[#252D3C] bg-[#0B0E14] px-3 py-2 text-xs text-[#E8ECF2] font-mono-nums"
+                    />
+                  </div>
                 </div>
               )}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -576,6 +702,22 @@ export const AdminChatSubscriptions: React.FC<AdminChatSubscriptionsProps> = ({
                     <option value="PHP">PHP</option>
                   </select>
                 </div>
+              </div>
+              <div>
+                <label className="block text-xs text-[#93A0B4] mb-1">Pricing Approval Status</label>
+                <select
+                  value={editingPlan.pricingStatus || 'pending_approval'}
+                  onChange={(e) =>
+                    setEditingPlan({
+                      ...editingPlan,
+                      pricingStatus: e.target.value as PricingApprovalStatus,
+                    })
+                  }
+                  className="w-full rounded-md border border-[#252D3C] bg-[#0B0E14] px-3 py-2 text-xs text-[#E8ECF2]"
+                >
+                  <option value="pending_approval">Pending Management Approval</option>
+                  <option value="approved">Approved Pricing</option>
+                </select>
               </div>
               <div>
                 <label className="block text-xs text-[#93A0B4] mb-1">Tagline</label>
