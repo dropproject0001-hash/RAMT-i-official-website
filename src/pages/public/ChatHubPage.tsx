@@ -124,6 +124,7 @@ export const ChatHubPage: React.FC = () => {
   const [onlineRoster, setOnlineRoster] = useState<OnlineChatMember[]>([]);
   const [wsState, setWsState] = useState<'disconnected' | 'connecting' | 'connected'>('disconnected');
   const [composerText, setComposerText] = useState('');
+  const [attachedFile, setAttachedFile] = useState<File | null>(null);
   const [sendingMsg, setSendingMsg] = useState(false);
   const [mentionBusy, setMentionBusy] = useState(false);
 
@@ -540,13 +541,17 @@ export const ChatHubPage: React.FC = () => {
   const handleSendMessage = async (e: React.FormEvent) => {
     e.preventDefault();
     const text = composerText.trim();
-    if (!text || !user || !hasChatAccess || sendingMsg) return;
+    if ((!text && !attachedFile) || !user || !hasChatAccess || sendingMsg) return;
 
     const currentChannel = channels.find((c) => c.id === activeChannelId);
     if (currentChannel && !canAccessChannel(currentChannel.accessLevel, membership, isSuperAdmin)) {
       toast.error('Upgrade to Pro Software or Workshop Patron to post in this channel.');
       return;
     }
+
+    const body = attachedFile
+      ? `${text ? text + '\n' : ''}[📎 Diagnostic Attachment: ${attachedFile.name} (${Math.round(attachedFile.size / 1024)} KB)]`
+      : text;
 
     const msgId = safeId('msg');
     const tempId = `tmp-${msgId}`;
@@ -568,13 +573,14 @@ export const ChatHubPage: React.FC = () => {
       senderRole,
       senderBadge: getChatRoleLabel(senderRole),
       softwareTag,
-      body: text,
+      body,
       createdAt: new Date().toISOString(),
     };
 
     const snapshotRecent = messages.filter((m) => m.channelId === activeChannelId);
     setSendingMsg(true);
     setComposerText('');
+    setAttachedFile(null);
     setMessages((prev) => appendUniqueMessage(prev, optimistic));
 
     try {
@@ -584,7 +590,7 @@ export const ChatHubPage: React.FC = () => {
           JSON.stringify({
             type: 'chat:send',
             channelId: activeChannelId,
-            body: text,
+            body,
             messageId: msgId,
             clientTempId: tempId,
           }),
@@ -599,7 +605,7 @@ export const ChatHubPage: React.FC = () => {
         senderRole,
         senderBadge: getChatRoleLabel(senderRole),
         softwareTag,
-        body: text,
+        body,
       });
 
       if (/@ramt\b/i.test(text)) {
@@ -996,23 +1002,61 @@ export const ChatHubPage: React.FC = () => {
 
                   <form
                     onSubmit={(e) => void handleSendMessage(e)}
-                    className="p-4 border-t border-[var(--ramti-border)] bg-[var(--ramti-bg)]/40 flex items-center gap-3"
+                    className="p-4 border-t border-[var(--ramti-border)] bg-[var(--ramti-bg)]/40 space-y-3"
                   >
-                    <input
-                      value={composerText}
-                      onChange={(e) => setComposerText(e.target.value)}
-                      maxLength={2000}
-                      placeholder={`Message as ${membership?.registeredDisplayName || user.displayName || 'Member'} (use @RAMT for AI guidance)…`}
-                      className="flex-1 rounded-md border border-[var(--ramti-border)] bg-[var(--ramti-bg)] px-3.5 py-2.5 text-sm text-[var(--ramti-text)] focus:outline-none focus:border-[var(--ramti-primary)]"
-                    />
-                    <button
-                      type="submit"
-                      disabled={!composerText.trim() || sendingMsg}
-                      className="inline-flex items-center gap-1.5 rounded-md bg-[var(--ramti-primary)] px-4 py-2.5 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50"
-                    >
-                      <Send className="h-3.5 w-3.5" />
-                      Send
-                    </button>
+                    {attachedFile && (
+                      <div className="flex items-center justify-between rounded-md border border-[var(--ramti-border)] bg-[var(--ramti-surface)] px-3 py-1.5 text-xs text-[var(--ramti-text)]">
+                        <span className="truncate font-mono-nums flex items-center gap-1.5">
+                          📎 Attached Diagnostic: <strong className="text-[var(--ramti-primary)]">{attachedFile.name}</strong> ({Math.round(attachedFile.size / 1024)} KB)
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setAttachedFile(null)}
+                          className="text-[var(--ramti-muted)] hover:text-red-400"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    )}
+                    <div className="flex items-center gap-3">
+                      <label
+                        title="Attach diagnostic ZIP archive or screenshot photos"
+                        className="flex items-center justify-center h-10 w-10 rounded-md border border-[var(--ramti-border)] bg-[var(--ramti-bg)] text-[var(--ramti-muted)] hover:text-[var(--ramti-text)] hover:border-[var(--ramti-primary)] cursor-pointer shrink-0"
+                      >
+                        <input
+                          type="file"
+                          accept=".zip,.rar,.bin,.dat,.png,.jpg,.jpeg,.webp"
+                          className="hidden"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            if (f) {
+                              if (f.size > 20 * 1024 * 1024) {
+                                toast.error('Attachment size exceeds 20MB limit.');
+                                return;
+                              }
+                              setAttachedFile(f);
+                              toast.success(`Attached ${f.name} for transmission.`);
+                            }
+                          }}
+                        />
+                        <FolderKanban className="h-4 w-4" />
+                      </label>
+                      <input
+                        value={composerText}
+                        onChange={(e) => setComposerText(e.target.value)}
+                        maxLength={2000}
+                        placeholder={`Message as ${membership?.registeredDisplayName || user.displayName || 'Member'} (attach ZIP / screenshot or use @RAMT)…`}
+                        className="flex-1 rounded-md border border-[var(--ramti-border)] bg-[var(--ramti-bg)] px-3.5 py-2.5 text-sm text-[var(--ramti-text)] focus:outline-none focus:border-[var(--ramti-primary)]"
+                      />
+                      <button
+                        type="submit"
+                        disabled={(!composerText.trim() && !attachedFile) || sendingMsg}
+                        className="inline-flex items-center gap-1.5 rounded-md bg-[var(--ramti-primary)] px-4 py-2.5 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50"
+                      >
+                        <Send className="h-3.5 w-3.5" />
+                        Send
+                      </button>
+                    </div>
                   </form>
                 </div>
               </div>

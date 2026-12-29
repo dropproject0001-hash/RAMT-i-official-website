@@ -20,6 +20,7 @@ import { ChatHubPage } from './pages/public/ChatHubPage';
 import { AdminLoginPage } from './pages/admin/AdminLoginPage';
 import { AdminDashboardPage } from './pages/admin/AdminDashboardPage';
 import { AdminVisualEditor } from './pages/admin/AdminVisualEditor';
+import { FrankoMusicPlayer } from './components/FrankoMusicPlayer';
 
 export default function App() {
   return (
@@ -31,6 +32,7 @@ export default function App() {
               <VisualConfigProvider>
                 <SoundProvider>
               <BrowserRouter>
+              <FrankoMusicPlayer />
               <Routes>
                 {/* Environment B — Public Innovation Hub */}
                 <Route element={<PublicLayout />}>
