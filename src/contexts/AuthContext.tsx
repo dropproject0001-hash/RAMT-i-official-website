@@ -59,10 +59,16 @@ function mapAuthErrorMessage(err: unknown): string {
 }
 
 async function ensureAdminMarkerDoc(nextUser: User): Promise<void> {
-  try {
-    const adminRef = doc(db, 'admins', nextUser.uid);
-    const snap = await getDoc(adminRef);
-    if (!snap.exists()) {
+  const adminRef = doc(db, 'admins', nextUser.uid);
+  let lastErr: unknown = null;
+
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      const snap = await getDoc(adminRef);
+      if (snap.exists()) {
+        return;
+      }
+
       await setDoc(adminRef, {
         uid: nextUser.uid,
         email: nextUser.email || SUPER_ADMIN_EMAIL,
@@ -71,10 +77,19 @@ async function ensureAdminMarkerDoc(nextUser: User): Promise<void> {
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+      return;
+    } catch (err) {
+      lastErr = err;
+      if (attempt < 2) {
+        await new Promise((r) => setTimeout(r, (attempt + 1) * 1000));
+      }
     }
-  } catch (err) {
-    console.warn('Admin bootstrap note:', err);
   }
+
+  console.error(
+    'Failed to create super admin marker doc after 3 attempts:',
+    lastErr instanceof Error ? lastErr.message : String(lastErr),
+  );
 }
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {

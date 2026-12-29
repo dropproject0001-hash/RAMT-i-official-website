@@ -112,6 +112,20 @@ export default defineConfig(() => {
         '@': path.resolve(import.meta.dirname, '.'),
       },
     },
+    build: {
+      rollupOptions: {
+        output: {
+          manualChunks: (id) => {
+            if (id.includes('node_modules/three/')) return 'vendor-three';
+            if (id.includes('node_modules/d3/')) return 'vendor-d3';
+            if (id.includes('node_modules/@google/genai/')) return 'vendor-genai';
+            if (id.includes('node_modules/firebase/')) return 'vendor-firebase';
+            if (id.includes('node_modules/react/') || id.includes('node_modules/react-dom/')) return 'vendor-react';
+          },
+        },
+      },
+      chunkSizeWarningLimit: 1200,
+    },
     server: {
       hmr: process.env.DISABLE_HMR !== 'true',
       watch: process.env.DISABLE_HMR === 'true' ? null : {},
