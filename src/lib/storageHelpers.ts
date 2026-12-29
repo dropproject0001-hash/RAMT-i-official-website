@@ -69,6 +69,33 @@ export function requiresAuthenticatedStorageRead(
   return docItem.visibility !== 'public' || !docItem.fileUrl;
 }
 
+export function getAlbumStorageZone(visibility?: DocumentVisibility): DocumentVisibility {
+  if (visibility === 'public' || visibility === 'restricted' || visibility === 'private') {
+    return visibility;
+  }
+  return 'private';
+}
+
+export function detectAlbumStoragePathZone(storagePath?: string): DocumentVisibility | 'legacy' | 'none' {
+  if (!storagePath || !storagePath.trim()) return 'none';
+  const trimmed = storagePath.trim();
+  if (trimmed.startsWith('gdrive://')) return 'none';
+  const zoned = trimmed.match(/^projects\/[^/]+\/albums\/[^/]+\/(public|restricted|private)(?:\/thumbs)?\/[^/]+$/);
+  if (zoned) return zoned[1] as DocumentVisibility;
+  if (/^projects\/[^/]+\/albums\/[^/]+(?:\/thumbs)?\/[^/]+$/.test(trimmed)) return 'legacy';
+  return 'none';
+}
+
+export function isAlbumStoragePathAligned(
+  storagePath: string | undefined,
+  visibility: DocumentVisibility,
+): boolean {
+  if (!storagePath || !storagePath.trim()) return true;
+  if (storagePath.trim().startsWith('gdrive://')) return true;
+  const zone = getAlbumStorageZone(visibility);
+  return new RegExp(`^projects/[^/]+/albums/[^/]+/${zone}(?:/thumbs)?/[^/]+$`).test(storagePath.trim());
+}
+
 export function validateUploadSpec(
   kind: 'image' | 'video' | 'document',
   mimeType: string,

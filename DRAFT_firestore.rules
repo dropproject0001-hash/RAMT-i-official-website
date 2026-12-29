@@ -189,12 +189,14 @@ service cloud.firestore {
 
     function isValidPhoto(d) {
       return d.keys().hasAll(['albumId', 'projectId', 'url', 'order', 'visibility', 'publicationStatus', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'])
-        && d.keys().hasOnly(['albumId', 'projectId', 'url', 'thumbnailUrl', 'storagePath', 'caption', 'altText', 'mimeType', 'sizeBytes', 'width', 'height', 'order', 'visibility', 'publicationStatus', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['albumId', 'projectId', 'url', 'thumbnailUrl', 'storagePath', 'thumbnailStoragePath', 'sha256', 'caption', 'altText', 'mimeType', 'sizeBytes', 'width', 'height', 'order', 'visibility', 'publicationStatus', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'])
         && d.albumId is string && d.albumId.size() <= 128
         && d.projectId is string && d.projectId.size() <= 128
         && d.url is string && d.url.size() >= 1 && d.url.size() <= 1000
         && isOptString(d, 'thumbnailUrl', 1000)
         && isOptString(d, 'storagePath', 500)
+        && isOptString(d, 'thumbnailStoragePath', 500)
+        && (!('sha256' in d) || (d.sha256 is string && d.sha256.size() == 64 && d.sha256.matches('^[a-f0-9]{64}$')))
         && isOptString(d, 'caption', 400)
         && isOptString(d, 'altText', 240)
         && isOptString(d, 'mimeType', 80)
@@ -322,12 +324,14 @@ service cloud.firestore {
 
     function isValidMediaAsset(d) {
       return d.keys().hasAll(['label', 'kind', 'url', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'])
-        && d.keys().hasOnly(['label', 'kind', 'url', 'thumbnailUrl', 'storagePath', 'mimeType', 'sizeBytes', 'projectId', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['label', 'kind', 'url', 'thumbnailUrl', 'storagePath', 'thumbnailStoragePath', 'sha256', 'mimeType', 'sizeBytes', 'projectId', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'])
         && d.label is string && d.label.size() >= 1 && d.label.size() <= 160
         && d.kind in ['Logo', 'Banner', 'Photo', 'Video', 'Branding']
         && d.url is string && d.url.size() >= 1 && d.url.size() <= 1000
         && isOptString(d, 'thumbnailUrl', 1000)
         && isOptString(d, 'storagePath', 500)
+        && isOptString(d, 'thumbnailStoragePath', 500)
+        && (!('sha256' in d) || (d.sha256 is string && d.sha256.size() == 64 && d.sha256.matches('^[a-f0-9]{64}$')))
         && isOptString(d, 'mimeType', 120)
         && isOptInt(d, 'sizeBytes')
         && isOptString(d, 'projectId', 128)

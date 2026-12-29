@@ -12,6 +12,7 @@ import {
   limit,
   serverTimestamp,
   writeBatch,
+  runTransaction,
 } from 'firebase/firestore';
 import { auth, db } from './firebase';
 import { handleFirestoreError, OperationType } from './firestoreErrors';
@@ -916,12 +917,18 @@ export async function adminSavePhoto(
 ): Promise<string> {
   const current = actor();
   const id = existingId || safeId('photo');
+  const cleanSha =
+    input.sha256 && /^[a-f0-9]{64}$/i.test(input.sha256.trim())
+      ? input.sha256.trim().toLowerCase()
+      : undefined;
   const payload = cleanPayload({
     albumId: input.albumId,
     projectId: input.projectId,
     url: input.url.slice(0, 1000),
     thumbnailUrl: (input.thumbnailUrl || input.url).slice(0, 1000),
     storagePath: (input.storagePath || '').slice(0, 500),
+    thumbnailStoragePath: input.thumbnailStoragePath ? input.thumbnailStoragePath.slice(0, 500) : undefined,
+    sha256: cleanSha,
     caption: (input.caption || '').slice(0, 400),
     altText: (input.altText || input.caption || 'Project photograph').slice(0, 240),
     mimeType: (input.mimeType || 'image/webp').slice(0, 80),
@@ -951,10 +958,127 @@ export async function adminSavePhoto(
   }
 }
 
+export async function adminSavePhotoWithAlbumCount(
+  input: Partial<PhotoRecord> & { albumId: string; projectId: string; url: string },
+): Promise<{ id: string; nextPhotoCount: number; coverUpdated: boolean }> {
+  const current = actor();
+  const id = safeId('photo');
+  const photoRef = doc(db, 'photos', id);
+  const albumRef = doc(db, 'albums', input.albumId);
+  const cleanSha =
+    input.sha256 && /^[a-f0-9]{64}$/i.test(input.sha256.trim())
+      ? input.sha256.trim().toLowerCase()
+      : undefined;
+
+  try {
+    const result = await runTransaction(db, async (tx) => {
+      const albumSnap = await tx.get(albumRef);
+      const albumData = albumSnap.exists() ? (albumSnap.data() as Partial<AlbumRecord>) : null;
+      const currentCount =
+        typeof albumData?.photoCount === 'number' && Number.isFinite(albumData.photoCount)
+          ? Math.max(0, Math.round(albumData.photoCount))
+          : 0;
+      const nextCount = Math.min(10000, currentCount + 1);
+      const orderVal =
+        typeof input.order === 'number' && Number.isFinite(input.order) && input.order >= 0
+          ? Math.min(10000, Math.round(input.order))
+          : nextCount;
+
+      const photoPayload = cleanPayload({
+        albumId: input.albumId,
+        projectId: input.projectId,
+        url: input.url.slice(0, 1000),
+        thumbnailUrl: (input.thumbnailUrl || input.url).slice(0, 1000),
+        storagePath: (input.storagePath || '').slice(0, 500),
+        thumbnailStoragePath: input.thumbnailStoragePath ? input.thumbnailStoragePath.slice(0, 500) : undefined,
+        sha256: cleanSha,
+        caption: (input.caption || '').slice(0, 400),
+        altText: (input.altText || input.caption || 'Project photograph').slice(0, 240),
+        mimeType: (input.mimeType || 'image/webp').slice(0, 80),
+        sizeBytes: input.sizeBytes,
+        width: input.width,
+        height: input.height,
+        order: orderVal,
+        visibility: input.visibility || albumData?.visibility || 'private',
+        publicationStatus: input.publicationStatus || albumData?.publicationStatus || 'draft',
+        createdBy: current.uid,
+        updatedBy: current.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      tx.set(photoRef, photoPayload);
+
+      let coverUpdated = false;
+      if (albumSnap.exists() && albumData) {
+        const nextCover =
+          albumData.coverUrl && albumData.coverUrl.trim()
+            ? albumData.coverUrl
+            : input.url.slice(0, 1000);
+        coverUpdated = nextCover !== (albumData.coverUrl || '');
+        tx.update(albumRef, {
+          photoCount: nextCount,
+          coverUrl: nextCover,
+          updatedBy: current.uid,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      return { id, nextPhotoCount: nextCount, coverUpdated };
+    });
+
+    await logActivity('upload', 'photo', `Added photograph to album ${input.albumId}`, result.id);
+    return result;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `photos/${id}`);
+  }
+}
+
 export async function adminDeletePhoto(id: string): Promise<void> {
   try {
     await deleteDoc(doc(db, 'photos', id));
     await logActivity('delete', 'photo', `Deleted photograph ${id}`, id);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `photos/${id}`);
+  }
+}
+
+export async function adminDeletePhotoWithAlbumCount(
+  id: string,
+): Promise<{ storagePath?: string; thumbnailStoragePath?: string; albumId?: string }> {
+  const current = actor();
+  const photoRef = doc(db, 'photos', id);
+  try {
+    const info = await runTransaction(db, async (tx) => {
+      const photoSnap = await tx.get(photoRef);
+      if (!photoSnap.exists()) return {};
+      const data = photoSnap.data() as Partial<PhotoRecord>;
+      const albumId = data.albumId;
+      let albumSnap = null;
+      if (albumId) {
+        albumSnap = await tx.get(doc(db, 'albums', albumId));
+      }
+      tx.delete(photoRef);
+      if (albumId && albumSnap && albumSnap.exists()) {
+        const albumData = albumSnap.data() as Partial<AlbumRecord>;
+        const prevCount =
+          typeof albumData.photoCount === 'number' && Number.isFinite(albumData.photoCount)
+            ? Math.max(0, Math.round(albumData.photoCount))
+            : 1;
+        tx.update(doc(db, 'albums', albumId), {
+          photoCount: Math.max(0, prevCount - 1),
+          updatedBy: current.uid,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      return {
+        storagePath: data.storagePath,
+        thumbnailStoragePath: data.thumbnailStoragePath,
+        albumId,
+      };
+    });
+    await logActivity('delete', 'photo', `Deleted photograph ${id}`, id);
+    return info;
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `photos/${id}`);
   }
@@ -1304,12 +1428,18 @@ export async function adminSaveMediaAsset(
 ): Promise<string> {
   const current = actor();
   const id = existingId || safeId('asset');
+  const cleanSha =
+    input.sha256 && /^[a-f0-9]{64}$/i.test(input.sha256.trim())
+      ? input.sha256.trim().toLowerCase()
+      : undefined;
   const payload = cleanPayload({
     label: input.label.trim().slice(0, 140),
     kind: input.kind,
     url: input.url.slice(0, 1000),
     thumbnailUrl: (input.thumbnailUrl || input.url).slice(0, 1000),
     storagePath: (input.storagePath || '').slice(0, 500),
+    thumbnailStoragePath: input.thumbnailStoragePath ? input.thumbnailStoragePath.slice(0, 500) : undefined,
+    sha256: cleanSha,
     mimeType: (input.mimeType || 'image/webp').slice(0, 100),
     sizeBytes: input.sizeBytes,
     projectId: (input.projectId || '').slice(0, 120),

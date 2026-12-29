@@ -107,6 +107,8 @@ export interface PhotoRecord {
   url: string;
   thumbnailUrl?: string;
   storagePath?: string;
+  thumbnailStoragePath?: string;
+  sha256?: string;
   caption?: string;
   altText?: string;
   mimeType?: string;
@@ -249,6 +251,8 @@ export interface MediaAssetRecord {
   url: string;
   thumbnailUrl?: string;
   storagePath?: string;
+  thumbnailStoragePath?: string;
+  sha256?: string;
   mimeType?: string;
   sizeBytes?: number;
   projectId?: string;

@@ -31,7 +31,7 @@ export const FRANKO_TRACKS: FrankoTrack[] = [
 
 export const FrankoMusicPlayer: React.FC = () => {
   const [selectedTrack, setSelectedTrack] = useState<FrankoTrack>(FRANKO_TRACKS[0]);
-  const [isMinimized, setIsMinimized] = useState(false);
+  const [isMinimized, setIsMinimized] = useState(true);
   const [customSearch, setCustomSearch] = useState('');
   const [activeVideoId, setActiveVideoId] = useState(FRANKO_TRACKS[0].youtubeId);
 
@@ -54,40 +54,54 @@ export const FrankoMusicPlayer: React.FC = () => {
   };
 
   return (
-    <div className="fixed bottom-4 left-4 z-[99] select-none font-sans">
+    <div className="fixed bottom-20 md:bottom-5 right-4 z-[99] select-none font-sans">
       {isMinimized ? (
         <button
           type="button"
           onClick={() => setIsMinimized(false)}
-          className="group flex items-center gap-2.5 rounded-full border border-[var(--ramti-border)] bg-[var(--ramti-surface)] px-4 py-2.5 shadow-2xl shadow-black/60 hover:border-[var(--ramti-primary)] transition-all"
+          data-testid="music-player-toggle"
+          aria-label={`Open Franko Music Player — ${selectedTrack.title}`}
+          className="group flex items-center gap-2.5 rounded-full border border-[var(--rule-strong)] bg-[var(--bg-alt)]/95 backdrop-blur-md p-1.5 sm:px-3.5 sm:py-2 shadow-lg shadow-black/15 hover:border-[var(--accent)] transition-all"
           title="Open Franko Music Player"
         >
-          <div className="relative flex items-center justify-center h-8 w-8 rounded-full bg-gradient-to-tr from-[var(--ramti-primary)] to-[var(--ramti-secondary)] text-white shadow-md animate-spin-slow">
-            <Disc3 className="h-4 w-4" />
+          <div
+            className="relative flex items-center justify-center h-8 w-8 sm:h-7 sm:w-7 rounded-full text-white shrink-0"
+            style={{ backgroundColor: 'var(--accent)' }}
+          >
+            <Disc3 className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
           </div>
-          <div className="text-left">
-            <div className="text-[11px] font-mono-nums font-semibold text-[var(--ramti-secondary)] uppercase tracking-wider">
-              Franko Soundtrack
+          <div className="hidden sm:block text-left pr-1">
+            <div className="text-[10px] font-mono font-medium uppercase tracking-wider leading-tight" style={{ color: 'var(--ink-subtle)' }}>
+              Soundtrack
             </div>
-            <div className="text-xs font-medium text-[var(--ramti-text)] truncate max-w-[140px]">
+            <div className="text-xs font-medium truncate max-w-[120px] leading-tight" style={{ color: 'var(--ink)' }}>
               {selectedTrack.title}
             </div>
           </div>
-          <span className="flex h-2 w-2 rounded-full bg-emerald-500 animate-ping" />
         </button>
       ) : (
-        <div className="w-84 rounded-2xl border border-[var(--ramti-border)] bg-[var(--ramti-surface)]/95 p-4 shadow-2xl shadow-black/80 backdrop-blur-md space-y-3.5">
+        <div
+          className="w-[320px] max-w-[calc(100vw-2rem)] rounded-2xl border p-4 shadow-2xl shadow-black/30 backdrop-blur-md space-y-3.5"
+          style={{
+            borderColor: 'var(--rule-strong)',
+            backgroundColor: 'var(--bg-alt)',
+            color: 'var(--ink)',
+          }}
+        >
           {/* Header */}
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
-              <div className="flex items-center justify-center h-7 w-7 rounded-lg bg-[var(--ramti-primary)]/20 text-[var(--ramti-primary)]">
+              <div
+                className="flex items-center justify-center h-7 w-7 rounded-lg"
+                style={{ backgroundColor: 'color-mix(in srgb, var(--accent) 14%, transparent)', color: 'var(--accent)' }}
+              >
                 <Music className="h-3.5 w-3.5" />
               </div>
               <div>
-                <div className="text-[10px] font-mono-nums font-semibold text-[var(--ramti-secondary)] uppercase tracking-wider">
+                <div className="text-[10px] font-mono font-semibold uppercase tracking-wider" style={{ color: 'var(--accent)' }}>
                   Franko of the Philippines
                 </div>
-                <div className="text-xs font-bold text-[var(--ramti-text)]">
+                <div className="text-xs font-semibold" style={{ color: 'var(--ink)' }}>
                   Reggae-Rock Official Player
                 </div>
               </div>
@@ -95,8 +109,10 @@ export const FrankoMusicPlayer: React.FC = () => {
             <button
               type="button"
               onClick={() => setIsMinimized(true)}
-              className="text-[var(--ramti-muted)] hover:text-[var(--ramti-text)] p-1 rounded-md"
+              className="p-1 rounded-md opacity-70 hover:opacity-100 transition-opacity"
+              style={{ color: 'var(--ink)' }}
               title="Minimize Player"
+              aria-label="Minimize Player"
             >
               <Minimize2 className="h-4 w-4" />
             </button>
@@ -112,11 +128,12 @@ export const FrankoMusicPlayer: React.FC = () => {
                   setSelectedTrack(t);
                   setActiveVideoId(t.youtubeId);
                 }}
-                className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                className="rounded-md px-2.5 py-1 text-xs font-medium transition-colors border"
+                style={
                   selectedTrack.id === t.id
-                    ? 'bg-[var(--ramti-primary)] text-white'
-                    : 'bg-[var(--ramti-bg)] text-[var(--ramti-muted)] hover:text-[var(--ramti-text)] border border-[var(--ramti-border)]'
-                }`}
+                    ? { backgroundColor: 'var(--accent)', borderColor: 'var(--accent)', color: '#ffffff' }
+                    : { backgroundColor: 'var(--bg)', borderColor: 'var(--rule)', color: 'var(--ink-muted)' }
+                }
               >
                 {t.title}
               </button>
@@ -126,25 +143,31 @@ export const FrankoMusicPlayer: React.FC = () => {
           {/* Search Bar */}
           <form onSubmit={handleSearchSubmit} className="flex items-center gap-2">
             <div className="relative flex-1">
-              <Search className="h-3.5 w-3.5 text-[var(--ramti-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
+              <Search className="h-3.5 w-3.5 absolute left-3 top-1/2 -translate-y-1/2" style={{ color: 'var(--ink-subtle)' }} />
               <input
                 type="text"
                 value={customSearch}
                 onChange={(e) => setCustomSearch(e.target.value)}
                 placeholder="Search track (Better Days, Suspect)…"
-                className="w-full rounded-lg border border-[var(--ramti-border)] bg-[var(--ramti-bg)] pl-8 pr-3 py-1.5 text-xs text-[var(--ramti-text)] placeholder:text-[var(--ramti-muted)] focus:border-[var(--ramti-primary)] focus:outline-none"
+                className="w-full rounded-lg border pl-8 pr-3 py-1.5 text-xs focus:outline-none"
+                style={{
+                  borderColor: 'var(--rule)',
+                  backgroundColor: 'var(--bg)',
+                  color: 'var(--ink)',
+                }}
               />
             </div>
             <button
               type="submit"
-              className="rounded-lg bg-[var(--ramti-primary)] px-3 py-1.5 text-xs font-semibold text-white shadow hover:opacity-90 shrink-0"
+              className="rounded-lg px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90 shrink-0"
+              style={{ backgroundColor: 'var(--accent)' }}
             >
               Play
             </button>
           </form>
 
           {/* YouTube Player iframe */}
-          <div className="rounded-xl border border-[var(--ramti-border)] bg-[var(--ramti-bg)] overflow-hidden relative">
+          <div className="rounded-xl border overflow-hidden relative" style={{ borderColor: 'var(--rule)', backgroundColor: '#0e0e0f' }}>
             <iframe
               title={`Franko - ${selectedTrack.title}`}
               src={`https://www.youtube.com/embed/${activeVideoId}?autoplay=1&enablejsapi=1`}
@@ -153,8 +176,8 @@ export const FrankoMusicPlayer: React.FC = () => {
             />
           </div>
 
-          <div className="text-[10px] text-center text-[var(--ramti-muted)] font-mono-nums">
-            Now Playing: <span className="text-[var(--ramti-text)] font-semibold">{selectedTrack.title} — {selectedTrack.artist}</span>
+          <div className="text-[10px] text-center font-mono" style={{ color: 'var(--ink-muted)' }}>
+            Now Playing: <span className="font-semibold" style={{ color: 'var(--ink)' }}>{selectedTrack.title} — {selectedTrack.artist}</span>
           </div>
         </div>
       )}

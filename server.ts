@@ -384,7 +384,14 @@ function extractJsonText(raw?: string): string {
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '5mb' }));
+  const defaultJsonParser = express.json({ limit: '5mb' });
+  app.use((req, res, next) => {
+    if (req.path === '/api/ai/organize-uploads') {
+      next();
+      return;
+    }
+    defaultJsonParser(req, res, next);
+  });
 
   app.get('/api/health', (_req, res) => {
     res.json({ status: 'ok', service: 'Personal Innovation Hub' });
@@ -581,7 +588,7 @@ async function startServer() {
   });
 
   // Super Admin AI Bulk Upload Organizer (multimodal image classification + captions)
-  app.post('/api/ai/organize-uploads', async (req, res) => {
+  app.post('/api/ai/organize-uploads', express.json({ limit: '16mb' }), async (req, res) => {
     const authResult = await verifySuperAdminBearer(req.headers.authorization);
     if (!authResult.ok) {
       res.status(401).json({ error: authResult.error || 'Unauthorized' });
@@ -618,6 +625,7 @@ async function startServer() {
           '- If no existing album fits cleanly, set "albumId" to "" and provide a short descriptive "suggestedNewAlbumTitle" (2–5 words).',
           '- Write a clean, factual caption describing what is visually shown (or hinted by filename if unclear).',
           '- Write a short one-line rationale explaining why you selected that project and album.',
+          '- Provide "confidenceScore" (integer 0 to 100) and "confidence" ("high", "medium", or "low") reflecting how clearly the image matches the chosen project and album.',
           '',
           `Available Categories: ${JSON.stringify(categories)}`,
           `Available Projects: ${JSON.stringify(projects)}`,
@@ -662,6 +670,8 @@ async function startServer() {
                     suggestedNewAlbumTitle: { type: 'string' },
                     caption: { type: 'string' },
                     rationale: { type: 'string' },
+                    confidenceScore: { type: 'number' },
+                    confidence: { type: 'string' },
                   },
                   required: [
                     'itemId',
@@ -670,6 +680,8 @@ async function startServer() {
                     'suggestedNewAlbumTitle',
                     'caption',
                     'rationale',
+                    'confidenceScore',
+                    'confidence',
                   ],
                 },
               },
@@ -692,11 +704,33 @@ async function startServer() {
           suggestedNewAlbumTitle?: string;
           caption?: string;
           rationale?: string;
+          confidenceScore?: unknown;
+          confidence?: unknown;
         }>;
       };
 
       const rawList = Array.isArray(raw.suggestions) ? raw.suggestions : [];
       const byId = new Map(rawList.map((s) => [String(s.itemId || ''), s]));
+
+      const normalizeConfidence = (rawScore?: unknown, rawLabel?: unknown): { level: 'high' | 'medium' | 'low'; score: number } => {
+        let score = 0;
+        let hasScore = false;
+        if (typeof rawScore === 'number' && Number.isFinite(rawScore)) {
+          score = rawScore >= 0 && rawScore <= 1 ? Math.round(rawScore * 100) : Math.round(rawScore);
+          score = Math.max(0, Math.min(100, score));
+          hasScore = true;
+        }
+        const label = typeof rawLabel === 'string' ? rawLabel.trim().toLowerCase() : '';
+        if (!hasScore) {
+          if (label === 'high') return { level: 'high', score: 90 };
+          if (label === 'medium' || label === 'med') return { level: 'medium', score: 65 };
+          if (label === 'low') return { level: 'low', score: 35 };
+          return { level: 'medium', score: 60 };
+        }
+        if (label === 'high' || score >= 80) return { level: 'high', score };
+        if (label === 'low' || score < 50) return { level: 'low', score };
+        return { level: 'medium', score };
+      };
 
       const normalized = items.map((item) => {
         const match = byId.get(item.id);
@@ -709,6 +743,7 @@ async function startServer() {
           candidateAlbum && candidateAlbum.projectId === safeProjectId ? candidateAlbum.id : '';
         const newAlbumTitle =
           safeAlbumId ? '' : (match?.suggestedNewAlbumTitle || '').trim().slice(0, 80);
+        const normConfidence = normalizeConfidence(match?.confidenceScore, match?.confidence);
 
         return {
           itemId: item.id,
@@ -717,6 +752,8 @@ async function startServer() {
           suggestedNewAlbumTitle: newAlbumTitle,
           caption: (match?.caption || '').trim().slice(0, 260),
           rationale: (match?.rationale || '').trim().slice(0, 220),
+          confidenceScore: normConfidence.score,
+          confidence: normConfidence.level,
         };
       });
 

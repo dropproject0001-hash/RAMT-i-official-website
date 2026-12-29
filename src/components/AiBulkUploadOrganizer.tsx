@@ -1,24 +1,33 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   CheckCircle2,
   FolderPlus,
   FolderSync,
   Loader2,
+  Pause,
+  Play,
+  RotateCcw,
   Sparkles,
+  Square,
   Trash2,
   UploadCloud,
   X,
 } from 'lucide-react';
 import { auth } from '../lib/firebase';
-import { adminSaveAlbum, adminSavePhoto } from '../lib/repository';
+import { adminSaveAlbum } from '../lib/repository';
+import { ALLOWED_IMAGE_TYPES, MAX_IMAGE_BYTES } from '../lib/mediaUtils';
+import { computeFileSha256 } from '../lib/projectFiles';
+import { uploadAlbumPhotoSafely } from '../lib/albumPhotoUpload';
 import {
-  ALLOWED_IMAGE_TYPES,
-  MAX_IMAGE_BYTES,
-  buildStoragePaths,
-  optimizeImageFile,
-  uploadBlobToStorage,
-} from '../lib/mediaUtils';
+  findDuplicateMediaBySha256,
+  normalizeAiConfidence,
+  runConcurrentQueue,
+  type AiConfidenceLevel,
+  type DuplicateCandidate,
+  type DuplicateMatch,
+} from '../lib/mediaQueueHelpers';
 import { formatUserFacingError } from '../lib/firestoreErrors';
 import type { AlbumRecord, PhotoRecord, ProjectRecord } from '../lib/types';
 import { useToast } from '../contexts/ToastContext';
@@ -45,8 +54,18 @@ interface StagedUploadRow {
   newAlbumTitle: string;
   caption: string;
   rationale: string;
+  confidenceLevel?: AiConfidenceLevel;
+  confidenceScore?: number;
+  sha256?: string;
+  duplicateMatch?: DuplicateMatch | null;
+  manualOverrides?: {
+    project?: boolean;
+    album?: boolean;
+    caption?: boolean;
+  };
+  progress: number;
   analyzed: boolean;
-  status: 'idle' | 'analyzing' | 'ready' | 'uploading' | 'saved' | 'error';
+  status: 'idle' | 'analyzing' | 'ready' | 'uploading' | 'saved' | 'error' | 'canceled';
   error?: string;
 }
 
@@ -100,10 +119,13 @@ export const AiBulkUploadOrganizer: React.FC<AiBulkUploadOrganizerProps> = ({
   const [analyzeError, setAnalyzeError] = useState('');
   const [routingSummary, setRoutingSummary] = useState('');
   const [saving, setSaving] = useState(false);
+  const [paused, setPaused] = useState(false);
   const [saveSummary, setSaveSummary] = useState('');
   const [drivePickerOpen, setDrivePickerOpen] = useState(false);
   const rowsRef = useRef<StagedUploadRow[]>(rows);
   rowsRef.current = rows;
+  const pausedRef = useRef(false);
+  const canceledRef = useRef(false);
 
   // Revoke any object URLs on unmount to avoid memory leaks
   useEffect(() => {
@@ -128,6 +150,16 @@ export const AiBulkUploadOrganizer: React.FC<AiBulkUploadOrganizerProps> = ({
 
   const includedRows = useMemo(
     () => rows.filter((r) => r.include && r.status !== 'saved'),
+    [rows],
+  );
+
+  const failedRows = useMemo(
+    () => rows.filter((r) => r.status === 'error' || r.status === 'canceled'),
+    [rows],
+  );
+
+  const duplicateCount = useMemo(
+    () => rows.filter((r) => Boolean(r.duplicateMatch) && r.status !== 'saved').length,
     [rows],
   );
 
@@ -163,6 +195,7 @@ export const AiBulkUploadOrganizer: React.FC<AiBulkUploadOrganizerProps> = ({
         newAlbumTitle: '',
         caption: fallbackCaption,
         rationale: '',
+        progress: 0,
         analyzed: false,
         status: 'idle',
       });
@@ -175,6 +208,52 @@ export const AiBulkUploadOrganizer: React.FC<AiBulkUploadOrganizerProps> = ({
       setRows((prev) => [...prev, ...accepted]);
       setAnalyzeError('');
       setSaveSummary('');
+
+      // Compute SHA-256 digests asynchronously and flag duplicates (warn only, never auto-skip)
+      void (async () => {
+        const computedEntries = await Promise.all(
+          accepted.map(async (item) => {
+            try {
+              const sha256 = await computeFileSha256(item.file);
+              return { id: item.id, sha256 };
+            } catch {
+              return { id: item.id, sha256: undefined };
+            }
+          }),
+        );
+        const hashById = new Map(computedEntries.map((e) => [e.id, e.sha256]));
+        setRows((prev) => {
+          const galleryCandidates: DuplicateCandidate[] = photos
+            .filter((p) => Boolean(p.sha256))
+            .map((p) => ({
+              sha256: p.sha256,
+              label: p.caption || p.altText || p.id,
+              source: 'gallery' as const,
+            }));
+
+          const nextRows = prev.map((r) => {
+            const newHash = hashById.get(r.id);
+            return newHash ? { ...r, sha256: newHash } : r;
+          });
+
+          return nextRows.map((r, idx) => {
+            if (!hashById.has(r.id) || !r.sha256) return r;
+            const earlierQueueCandidates: DuplicateCandidate[] = nextRows
+              .slice(0, idx)
+              .filter((other) => Boolean(other.sha256))
+              .map((other) => ({
+                sha256: other.sha256,
+                label: other.file.name,
+                source: 'queue' as const,
+              }));
+            const match = findDuplicateMediaBySha256(r.sha256, [
+              ...galleryCandidates,
+              ...earlierQueueCandidates,
+            ]);
+            return { ...r, duplicateMatch: match };
+          });
+        });
+      })();
     }
   };
 
@@ -292,6 +371,8 @@ export const AiBulkUploadOrganizer: React.FC<AiBulkUploadOrganizerProps> = ({
             suggestedNewAlbumTitle: string;
             caption: string;
             rationale: string;
+            confidenceScore?: number;
+            confidence?: string;
           }>;
         };
 
@@ -314,13 +395,23 @@ export const AiBulkUploadOrganizer: React.FC<AiBulkUploadOrganizerProps> = ({
           prev.map((r) => {
             const sug = suggestionMap.get(r.id);
             if (!sug) return r;
+            const overrides = r.manualOverrides || {};
+            const normConf = normalizeAiConfidence(sug.confidenceScore, sug.confidence);
+            const nextProjectId = overrides.project ? r.projectId : sug.projectId || r.projectId;
+            const keepAlbum = overrides.album || (overrides.project && sug.projectId !== r.projectId);
             return {
               ...r,
-              projectId: sug.projectId || r.projectId,
-              albumId: sug.albumId || '',
-              newAlbumTitle: sug.albumId ? '' : sug.suggestedNewAlbumTitle || 'New Project Album',
-              caption: sug.caption || r.caption,
+              projectId: nextProjectId,
+              albumId: keepAlbum ? r.albumId : sug.albumId || '',
+              newAlbumTitle: keepAlbum
+                ? r.newAlbumTitle
+                : sug.albumId
+                  ? ''
+                  : sug.suggestedNewAlbumTitle || 'New Project Album',
+              caption: overrides.caption ? r.caption : sug.caption || r.caption,
               rationale: sug.rationale || '',
+              confidenceLevel: normConf.level,
+              confidenceScore: normConf.score,
               analyzed: true,
               status: 'ready',
               error: undefined,
@@ -356,15 +447,13 @@ export const AiBulkUploadOrganizer: React.FC<AiBulkUploadOrganizerProps> = ({
     }
   };
 
-  const handleApproveAndUpload = async () => {
-    const toSave = rows.filter((r) => r.include && r.status !== 'saved');
-    if (toSave.length === 0) {
+  const executeUploadRows = async (targetRows: StagedUploadRow[]) => {
+    if (targetRows.length === 0) {
       toast.error('Select at least one photo to approve and upload.');
       return;
     }
 
-    // Validate every approved row has a project and either an existing album or a new album title
-    for (const row of toSave) {
+    for (const row of targetRows) {
       if (!row.projectId) {
         toast.error(`Select a project for "${row.file.name}".`);
         return;
@@ -375,153 +464,173 @@ export const AiBulkUploadOrganizer: React.FC<AiBulkUploadOrganizerProps> = ({
       }
     }
 
+    pausedRef.current = false;
+    canceledRef.current = false;
+    setPaused(false);
     setSaving(true);
     setSaveSummary('');
-    const paths = buildStoragePaths();
 
-    // Track existing + newly created albums by id and deduplicated new-album key
     const albumById = new Map<string, AlbumRecord>(albums.map((a) => [a.id, a]));
-    const newAlbumKeyToId = new Map<string, string>();
-    const existingCountByAlbum = new Map<string, number>();
-    for (const a of albums) {
-      existingCountByAlbum.set(a.id, photos.filter((p) => p.albumId === a.id).length);
-    }
-    const addedByAlbum = new Map<string, number>();
-    let savedCount = 0;
-    let failedCount = 0;
+    const newAlbumPromiseMap = new Map<string, Promise<AlbumRecord>>();
     let createdAlbumsCount = 0;
 
-    for (const row of toSave) {
-      updateRow(row.id, { status: 'uploading', error: undefined });
-      try {
-        const proj = projects.find((p) => p.id === row.projectId);
-        let targetAlbumId = row.albumId;
-        let targetAlbum = targetAlbumId ? albumById.get(targetAlbumId) : undefined;
+    // Reset targeted rows back to ready/queued state before starting workers
+    const targetIds = new Set(targetRows.map((r) => r.id));
+    setRows((prev) =>
+      prev.map((r) =>
+        targetIds.has(r.id) ? { ...r, status: 'ready', progress: 0, error: undefined } : r,
+      ),
+    );
 
-        if (!targetAlbum) {
-          const cleanTitle = row.newAlbumTitle.trim();
-          const key = `${row.projectId}::${cleanTitle.toLowerCase()}`;
-          const existingNewId = newAlbumKeyToId.get(key);
-          if (existingNewId) {
-            targetAlbumId = existingNewId;
-            targetAlbum = albumById.get(existingNewId);
-          } else {
-            const newId = await adminSaveAlbum({
-              title: cleanTitle,
-              description: `Organized via AI Bulk Upload (${language === 'taglish' ? 'Taglish' : 'English'}).`,
-              projectId: row.projectId,
-              projectTitle: proj?.title || 'Portfolio',
-              coverUrl: '',
-              visibility: 'public',
-              publicationStatus: 'draft',
-              featured: false,
-              photoCount: 0,
-            });
-            createdAlbumsCount += 1;
-            const uid = auth.currentUser?.uid || '';
-            const createdRecord: AlbumRecord = {
-              id: newId,
-              title: cleanTitle,
-              description: '',
-              projectId: row.projectId,
-              projectTitle: proj?.title || 'Portfolio',
-              coverUrl: '',
-              visibility: 'public',
-              publicationStatus: 'draft',
-              featured: false,
-              photoCount: 0,
-              createdBy: uid,
-              updatedBy: uid,
-            };
-            albumById.set(newId, createdRecord);
-            newAlbumKeyToId.set(key, newId);
-            existingCountByAlbum.set(newId, 0);
-            targetAlbumId = newId;
-            targetAlbum = createdRecord;
-          }
-        }
+    const resolveAlbumForRow = async (row: StagedUploadRow): Promise<AlbumRecord> => {
+      if (row.albumId) {
+        const existing = albumById.get(row.albumId);
+        if (existing) return existing;
+      }
+      const cleanTitle = row.newAlbumTitle.trim();
+      const key = `${row.projectId}::${cleanTitle.toLowerCase()}`;
+      const existingPromise = newAlbumPromiseMap.get(key);
+      if (existingPromise) return existingPromise;
 
-        if (!targetAlbum) {
-          throw new Error('Could not resolve target album for this photograph.');
-        }
-
-        const opt = await optimizeImageFile(row.file);
-        const mainPath = paths.albumPhoto(row.projectId, targetAlbumId, row.file.name);
-        const thumbPath = paths.albumThumb(row.projectId, targetAlbumId, row.file.name);
-        const [url, thumbUrl] = await Promise.all([
-          uploadBlobToStorage(mainPath, opt.blob, opt.mimeType),
-          uploadBlobToStorage(thumbPath, opt.thumbBlob, 'image/webp'),
-        ]);
-
-        const prevCount = existingCountByAlbum.get(targetAlbumId) || 0;
-        const addedSoFar = addedByAlbum.get(targetAlbumId) || 0;
-
-        await adminSavePhoto({
-          albumId: targetAlbumId,
+      const proj = projects.find((p) => p.id === row.projectId);
+      const createPromise = (async (): Promise<AlbumRecord> => {
+        const newId = await adminSaveAlbum({
+          title: cleanTitle,
+          description: `Organized via AI Bulk Upload (${language === 'taglish' ? 'Taglish' : 'English'}).`,
           projectId: row.projectId,
-          url,
-          thumbnailUrl: thumbUrl,
-          storagePath: mainPath,
-          caption: row.caption.trim(),
-          altText: row.caption.trim() || row.file.name,
-          mimeType: opt.mimeType,
-          sizeBytes: opt.blob.size,
-          width: opt.width,
-          height: opt.height,
-          order: prevCount + addedSoFar + 1,
-          visibility: targetAlbum.visibility,
-          publicationStatus: targetAlbum.publicationStatus,
+          projectTitle: proj?.title || 'Portfolio',
+          coverUrl: '',
+          visibility: 'public',
+          publicationStatus: 'draft',
+          featured: false,
+          photoCount: 0,
         });
+        createdAlbumsCount += 1;
+        const uid = auth.currentUser?.uid || '';
+        const createdRecord: AlbumRecord = {
+          id: newId,
+          title: cleanTitle,
+          description: '',
+          projectId: row.projectId,
+          projectTitle: proj?.title || 'Portfolio',
+          coverUrl: '',
+          visibility: 'public',
+          publicationStatus: 'draft',
+          featured: false,
+          photoCount: 0,
+          createdBy: uid,
+          updatedBy: uid,
+        };
+        albumById.set(newId, createdRecord);
+        return createdRecord;
+      })();
 
-        addedByAlbum.set(targetAlbumId, addedSoFar + 1);
-        if (!targetAlbum.coverUrl) {
-          targetAlbum.coverUrl = url;
-        }
-        savedCount += 1;
-        updateRow(row.id, { status: 'saved', albumId: targetAlbumId, error: undefined });
-      } catch (err) {
-        failedCount += 1;
-        updateRow(row.id, { status: 'error', error: formatUserFacingError(err) });
-      }
-    }
-
-    // Update photo counts & covers on every modified album
-    for (const [albumId, added] of addedByAlbum.entries()) {
-      const albumRec = albumById.get(albumId);
-      if (!albumRec) continue;
-      const newCount = (existingCountByAlbum.get(albumId) || 0) + added;
+      newAlbumPromiseMap.set(key, createPromise);
       try {
-        await adminSaveAlbum(
-          {
-            title: albumRec.title,
-            description: albumRec.description || '',
-            projectId: albumRec.projectId,
-            projectTitle: albumRec.projectTitle || '',
-            coverUrl: albumRec.coverUrl || '',
-            visibility: albumRec.visibility,
-            publicationStatus: albumRec.publicationStatus,
-            featured: Boolean(albumRec.featured),
-            photoCount: newCount,
-          },
-          albumId,
-        );
+        return await createPromise;
       } catch (err) {
-        console.warn('Album count update failed:', err);
+        newAlbumPromiseMap.delete(key);
+        throw err;
       }
+    };
+
+    const outcome = await runConcurrentQueue(targetRows, {
+      concurrency: 3,
+      isPaused: () => pausedRef.current,
+      isCanceled: () => canceledRef.current,
+      worker: async (row) => {
+        updateRow(row.id, { status: 'uploading', progress: 2, error: undefined });
+        try {
+          const targetAlbum = await resolveAlbumForRow(row);
+          const result = await uploadAlbumPhotoSafely({
+            file: row.file,
+            projectId: row.projectId,
+            albumId: targetAlbum.id,
+            visibility: targetAlbum.visibility,
+            publicationStatus: targetAlbum.publicationStatus,
+            caption: row.caption.trim(),
+            altText: row.caption.trim() || row.file.name,
+            sha256: row.sha256,
+            onProgress: (pct) => updateRow(row.id, { progress: pct }),
+          });
+          updateRow(row.id, {
+            status: 'saved',
+            progress: 100,
+            albumId: targetAlbum.id,
+            sha256: result.sha256 || row.sha256,
+            error: undefined,
+          });
+        } catch (err) {
+          updateRow(row.id, {
+            status: 'error',
+            error: formatUserFacingError(err),
+          });
+          throw err;
+        }
+      },
+    });
+
+    if (canceledRef.current) {
+      setRows((prev) =>
+        prev.map((r) =>
+          targetIds.has(r.id) && r.status !== 'saved' && r.status !== 'error'
+            ? { ...r, status: 'canceled', progress: 0 }
+            : r,
+        ),
+      );
     }
 
-    if (savedCount > 0) {
+    if (outcome.completed > 0) {
       await onRefresh();
-      const summary = `Saved ${savedCount} photo${savedCount === 1 ? '' : 's'}${
-        createdAlbumsCount > 0 ? ` and created ${createdAlbumsCount} new album${createdAlbumsCount === 1 ? '' : 's'}` : ''
-      }${failedCount > 0 ? ` (${failedCount} failed — see row notes)` : ''}.`;
+      const parts = [
+        `Saved ${outcome.completed} photo${outcome.completed === 1 ? '' : 's'}`,
+        createdAlbumsCount > 0
+          ? `created ${createdAlbumsCount} new album${createdAlbumsCount === 1 ? '' : 's'}`
+          : '',
+        outcome.failed > 0 ? `${outcome.failed} failed` : '',
+        outcome.canceled > 0 ? `${outcome.canceled} canceled` : '',
+      ].filter(Boolean);
+      const summary = `${parts.join(' · ')}.`;
       setSaveSummary(summary);
       toast.success(summary);
+    } else if (outcome.canceled > 0 && outcome.failed === 0) {
+      setSaveSummary(`Upload canceled (${outcome.canceled} remaining).`);
+      toast.info('Upload queue canceled.');
     } else {
-      toast.error('No photographs could be saved. Check the row error details.');
+      toast.error('No photographs could be saved. Check the row error details and retry.');
     }
 
+    pausedRef.current = false;
+    canceledRef.current = false;
+    setPaused(false);
     setSaving(false);
+  };
+
+  const handleApproveAndUpload = async () => {
+    const toSave = rows.filter((r) => r.include && r.status !== 'saved');
+    await executeUploadRows(toSave);
+  };
+
+  const handleRetryRow = async (row: StagedUploadRow) => {
+    if (saving || analyzing) return;
+    await executeUploadRows([row]);
+  };
+
+  const handleRetryFailed = async () => {
+    if (saving || analyzing || failedRows.length === 0) return;
+    await executeUploadRows(failedRows);
+  };
+
+  const handleTogglePause = () => {
+    const next = !pausedRef.current;
+    pausedRef.current = next;
+    setPaused(next);
+  };
+
+  const handleCancelQueue = () => {
+    canceledRef.current = true;
+    pausedRef.current = false;
+    setPaused(false);
   };
 
   if (!open) return null;
@@ -656,6 +765,18 @@ export const AiBulkUploadOrganizer: React.FC<AiBulkUploadOrganizerProps> = ({
             </div>
           )}
 
+          {duplicateCount > 0 && (
+            <div
+              data-testid="organizer-duplicate-warning"
+              className="flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200"
+            >
+              <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-amber-400" />
+              <span>
+                {duplicateCount} potential duplicate{duplicateCount === 1 ? '' : 's'} detected by SHA-256 fingerprint. Nothing is skipped automatically—uncheck any row you do not want to re-upload.
+              </span>
+            </div>
+          )}
+
           {saveSummary && (
             <div className="flex items-start gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/12 px-4 py-3 text-xs text-emerald-200">
               <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5 text-emerald-400" />
@@ -755,6 +876,15 @@ export const AiBulkUploadOrganizer: React.FC<AiBulkUploadOrganizerProps> = ({
                               <div className="font-mono-nums text-[10px] text-[#7F90A8] mt-0.5">
                                 {(row.file.size / 1024).toFixed(0)} KB
                               </div>
+                              {row.duplicateMatch && (
+                                <div
+                                  className="mt-1 inline-flex items-center gap-1 rounded border border-amber-500/40 bg-amber-500/12 px-1.5 py-0.5 text-[10px] text-amber-300"
+                                  title={`Matches ${row.duplicateMatch.source}: ${row.duplicateMatch.label}`}
+                                >
+                                  <AlertTriangle className="h-2.5 w-2.5 shrink-0" />
+                                  Dup ({row.duplicateMatch.source})
+                                </div>
+                              )}
                             </div>
                           </div>
                         </td>
@@ -769,6 +899,7 @@ export const AiBulkUploadOrganizer: React.FC<AiBulkUploadOrganizerProps> = ({
                                 projectId: nextProj,
                                 albumId: firstAlbum?.id || '',
                                 newAlbumTitle: firstAlbum ? '' : row.newAlbumTitle,
+                                manualOverrides: { ...row.manualOverrides, project: true },
                               });
                             }}
                             className="w-full rounded border border-[#252D3C] bg-[#11151D] px-2 py-1.5 text-xs text-[#E8ECF2]"
@@ -779,6 +910,9 @@ export const AiBulkUploadOrganizer: React.FC<AiBulkUploadOrganizerProps> = ({
                               </option>
                             ))}
                           </select>
+                          {row.manualOverrides?.project && (
+                            <div className="mt-1 text-[10px] text-[#7F90A8]">Manual pick kept on re-analyze</div>
+                          )}
                         </td>
                         <td className="px-3 py-3 align-top space-y-1.5">
                           <select
@@ -790,9 +924,14 @@ export const AiBulkUploadOrganizer: React.FC<AiBulkUploadOrganizerProps> = ({
                                 updateRow(row.id, {
                                   albumId: '',
                                   newAlbumTitle: row.newAlbumTitle || 'New Project Album',
+                                  manualOverrides: { ...row.manualOverrides, album: true },
                                 });
                               } else {
-                                updateRow(row.id, { albumId: val, newAlbumTitle: '' });
+                                updateRow(row.id, {
+                                  albumId: val,
+                                  newAlbumTitle: '',
+                                  manualOverrides: { ...row.manualOverrides, album: true },
+                                });
                               }
                             }}
                             className="w-full rounded border border-[#252D3C] bg-[#11151D] px-2 py-1.5 text-xs text-[#E8ECF2]"
@@ -810,7 +949,12 @@ export const AiBulkUploadOrganizer: React.FC<AiBulkUploadOrganizerProps> = ({
                               <input
                                 value={row.newAlbumTitle}
                                 disabled={disabledRow}
-                                onChange={(e) => updateRow(row.id, { newAlbumTitle: e.target.value })}
+                                onChange={(e) =>
+                                  updateRow(row.id, {
+                                    newAlbumTitle: e.target.value,
+                                    manualOverrides: { ...row.manualOverrides, album: true },
+                                  })
+                                }
                                 placeholder="New album title…"
                                 className="w-full rounded border border-[#2E8BFF]/45 bg-[#0F1726] px-2 py-1 text-[11px] text-[#E8ECF2]"
                               />
@@ -822,10 +966,39 @@ export const AiBulkUploadOrganizer: React.FC<AiBulkUploadOrganizerProps> = ({
                             rows={2}
                             value={row.caption}
                             disabled={disabledRow}
-                            onChange={(e) => updateRow(row.id, { caption: e.target.value })}
+                            onChange={(e) =>
+                              updateRow(row.id, {
+                                caption: e.target.value,
+                                manualOverrides: { ...row.manualOverrides, caption: true },
+                              })
+                            }
                             placeholder="Photo caption…"
                             className="w-full rounded border border-[#252D3C] bg-[#11151D] px-2 py-1 text-xs text-[#E8ECF2] leading-snug"
                           />
+                          <div className="flex flex-wrap items-center gap-2">
+                            {row.confidenceLevel && (
+                              <span
+                                data-testid="organizer-confidence-badge"
+                                className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-medium ${
+                                  row.confidenceLevel === 'high'
+                                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                                    : row.confidenceLevel === 'low'
+                                      ? 'border-amber-500/40 bg-amber-500/10 text-amber-300'
+                                      : 'border-[#2E8BFF]/40 bg-[#2E8BFF]/10 text-[#7BC0FF]'
+                                }`}
+                              >
+                                {row.confidenceLevel === 'high'
+                                  ? 'High'
+                                  : row.confidenceLevel === 'low'
+                                    ? 'Low'
+                                    : 'Medium'}
+                                {typeof row.confidenceScore === 'number' ? ` · ${row.confidenceScore}%` : ''}
+                              </span>
+                            )}
+                            {row.manualOverrides?.caption && (
+                              <span className="text-[10px] text-[#7F90A8]">Caption edited</span>
+                            )}
+                          </div>
                           {row.rationale && (
                             <p className="text-[10px] text-[#7BC0FF] leading-snug">
                               AI: {row.rationale}
@@ -835,16 +1008,24 @@ export const AiBulkUploadOrganizer: React.FC<AiBulkUploadOrganizerProps> = ({
                             <p className="text-[10px] text-red-400 leading-snug">{row.error}</p>
                           )}
                         </td>
-                        <td className="px-3 py-3 align-top">
+                        <td className="px-3 py-3 align-top space-y-1">
                           {row.status === 'analyzing' && (
                             <span className="inline-flex items-center gap-1 text-[#52A0FF]">
                               <Loader2 className="h-3 w-3 animate-spin" /> AI…
                             </span>
                           )}
                           {row.status === 'uploading' && (
-                            <span className="inline-flex items-center gap-1 text-amber-300">
-                              <Loader2 className="h-3 w-3 animate-spin" /> Saving
-                            </span>
+                            <div className="space-y-1">
+                              <span className="inline-flex items-center gap-1 text-amber-300 font-mono-nums">
+                                <Loader2 className="h-3 w-3 animate-spin" /> {row.progress}%
+                              </span>
+                              <div className="h-1 w-full rounded bg-[#171C26] overflow-hidden">
+                                <div
+                                  className="h-full bg-[#2E8BFF] transition-all"
+                                  style={{ width: `${row.progress}%` }}
+                                />
+                              </div>
+                            </div>
                           )}
                           {row.status === 'ready' && (
                             <span className="text-[#22D3EE] font-medium">Review</span>
@@ -854,8 +1035,21 @@ export const AiBulkUploadOrganizer: React.FC<AiBulkUploadOrganizerProps> = ({
                               <CheckCircle2 className="h-3.5 w-3.5" /> Saved
                             </span>
                           )}
-                          {row.status === 'error' && (
-                            <span className="text-red-400 font-medium">Error</span>
+                          {(row.status === 'error' || row.status === 'canceled') && (
+                            <div className="space-y-1">
+                              <span className={row.status === 'error' ? 'text-red-400 font-medium' : 'text-amber-300 font-medium'}>
+                                {row.status === 'error' ? 'Error' : 'Canceled'}
+                              </span>
+                              {!saving && !analyzing && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleRetryRow(row)}
+                                  className="inline-flex items-center gap-1 text-[10px] text-[#7BC0FF] hover:text-white"
+                                >
+                                  <RotateCcw className="h-3 w-3" /> Retry
+                                </button>
+                              )}
+                            </div>
                           )}
                           {row.status === 'idle' && (
                             <span className="text-[#7F90A8]">Pending</span>
@@ -895,7 +1089,38 @@ export const AiBulkUploadOrganizer: React.FC<AiBulkUploadOrganizerProps> = ({
               'Add photos and click Analyze Uploads with AI to get started.'
             )}
           </div>
-          <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            {saving && (
+              <>
+                <button
+                  type="button"
+                  onClick={handleTogglePause}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-amber-500/45 bg-amber-500/12 px-3 py-2 text-xs font-medium text-amber-200 hover:bg-amber-500/20"
+                >
+                  {paused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
+                  {paused ? 'Resume' : 'Pause'}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCancelQueue}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-red-500/45 bg-red-500/12 px-3 py-2 text-xs font-medium text-red-200 hover:bg-red-500/20"
+                >
+                  <Square className="h-3 w-3" />
+                  Cancel
+                </button>
+              </>
+            )}
+            {!saving && failedRows.length > 0 && (
+              <button
+                type="button"
+                disabled={analyzing}
+                onClick={() => void handleRetryFailed()}
+                className="inline-flex items-center gap-1.5 rounded-md border border-amber-500/45 bg-amber-500/12 px-3 py-2 text-xs font-medium text-amber-200 hover:bg-amber-500/20 disabled:opacity-40"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                Retry Failed ({failedRows.length})
+              </button>
+            )}
             <button
               type="button"
               disabled={analyzing || saving}
@@ -911,7 +1136,11 @@ export const AiBulkUploadOrganizer: React.FC<AiBulkUploadOrganizerProps> = ({
               className="inline-flex items-center gap-2 rounded-md bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
             >
               {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
-              {saving ? 'Uploading Approved…' : `Approve & Upload (${includedRows.length})`}
+              {saving
+                ? paused
+                  ? 'Paused (3 workers)'
+                  : 'Uploading (3 concurrent)…'
+                : `Approve & Upload (${includedRows.length})`}
             </button>
           </div>
         </div>

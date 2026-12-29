@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   Plus,
   Trash2,
@@ -18,21 +18,37 @@ import {
   GripVertical,
   Sparkles,
   FolderSync,
+  Pause,
+  Play,
+  StopCircle,
+  RotateCcw,
+  AlertTriangle,
 } from 'lucide-react';
 import {
   adminSaveAlbum,
   adminDeleteAlbum,
   adminSavePhoto,
-  adminDeletePhoto,
+  adminSavePhotoWithAlbumCount,
+  adminDeletePhotoWithAlbumCount,
   adminReorderPhotos,
 } from '../../lib/repository';
 import { classifyMediaOrientation, reorderItemsByIndex } from '../../lib/hubUtils';
 import {
-  buildStoragePaths,
-  optimizeImageFile,
-  uploadBlobToStorage,
+  relocateAlbumPhotoAssets,
   removeFromStorage,
 } from '../../lib/mediaUtils';
+import {
+  detectAlbumStoragePathZone,
+  isAlbumStoragePathAligned,
+} from '../../lib/storageHelpers';
+import { computeFileSha256 } from '../../lib/projectFiles';
+import { uploadAlbumPhotoSafely } from '../../lib/albumPhotoUpload';
+import {
+  findDuplicateMediaBySha256,
+  runConcurrentQueue,
+  type DuplicateCandidate,
+  type DuplicateMatch,
+} from '../../lib/mediaQueueHelpers';
 import { formatUserFacingError } from '../../lib/firestoreErrors';
 import type {
   AlbumRecord,
@@ -60,9 +76,12 @@ interface AdminGalleryAlbumsProps {
 
 interface UploadQueueItem {
   id: string;
+  file: File;
   name: string;
   progress: number;
-  status: 'pending' | 'uploading' | 'done' | 'error';
+  status: 'pending' | 'uploading' | 'done' | 'error' | 'canceled';
+  sha256?: string;
+  duplicateMatch?: DuplicateMatch | null;
   error?: string;
 }
 
@@ -84,6 +103,7 @@ export const AdminGalleryAlbums: React.FC<AdminGalleryAlbumsProps> = ({
   const [manualCaption, setManualCaption] = useState('');
   const [dragging, setDragging] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [uploadPaused, setUploadPaused] = useState(false);
   const [uploadQueue, setUploadQueue] = useState<UploadQueueItem[]>([]);
   const [selectedPhotoIds, setSelectedPhotoIds] = useState<string[]>([]);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -93,6 +113,8 @@ export const AdminGalleryAlbums: React.FC<AdminGalleryAlbumsProps> = ({
   const [busy, setBusy] = useState(false);
   const [dragPhotoIdx, setDragPhotoIdx] = useState<number | null>(null);
   const [dragOverPhotoIdx, setDragOverPhotoIdx] = useState<number | null>(null);
+  const pausedRef = useRef(false);
+  const canceledRef = useRef(false);
 
   const activeAlbum = useMemo(
     () => albums.find((a) => a.id === selectedAlbumId) || albums[0] || null,
@@ -158,15 +180,154 @@ export const AdminGalleryAlbums: React.FC<AdminGalleryAlbumsProps> = ({
     }
   };
 
+  const relocatePhotoIfZoned = async (
+    photo: PhotoRecord,
+    nextVis: VisibilityLevel,
+  ): Promise<Partial<PhotoRecord>> => {
+    const zone = detectAlbumStoragePathZone(photo.storagePath);
+    if (zone === 'none' || zone === 'legacy') return {};
+    if (isAlbumStoragePathAligned(photo.storagePath, nextVis)) return {};
+    const moved = await relocateAlbumPhotoAssets({
+      oldStoragePath: photo.storagePath,
+      oldThumbPath: photo.thumbnailStoragePath,
+      projectId: photo.projectId,
+      albumId: photo.albumId,
+      fileName: photo.altText || photo.caption || photo.id,
+      nextVisibility: nextVis,
+    });
+    if (!moved.storagePath || !moved.url) return {};
+    return {
+      storagePath: moved.storagePath,
+      thumbnailStoragePath: moved.thumbnailStoragePath,
+      url: moved.url,
+      thumbnailUrl: moved.thumbnailUrl || moved.url,
+    };
+  };
+
   const quickToggleAlbumVisibility = async (album: AlbumRecord) => {
     const nextVis: VisibilityLevel = album.visibility === 'public' ? 'private' : 'public';
+    setBusy(true);
     try {
-      await adminSaveAlbum({ ...album, visibility: nextVis }, album.id);
-      toast.success(`Album "${album.title}" set to ${nextVis}.`);
+      const targetPhotos = photos.filter((p) => p.albumId === album.id);
+      let nextCoverUrl = album.coverUrl || '';
+      let relocatedCount = 0;
+
+      for (const photo of targetPhotos) {
+        const movedPatch = await relocatePhotoIfZoned(photo, nextVis);
+        if (movedPatch.url && album.coverUrl === photo.url) {
+          nextCoverUrl = movedPatch.url;
+        }
+        if (movedPatch.storagePath) {
+          relocatedCount += 1;
+        }
+        if (movedPatch.storagePath || photo.visibility !== nextVis) {
+          await adminSavePhoto(
+            {
+              ...photo,
+              ...movedPatch,
+              visibility: nextVis,
+            },
+            photo.id,
+          );
+        }
+      }
+
+      await adminSaveAlbum(
+        { ...album, visibility: nextVis, coverUrl: nextCoverUrl },
+        album.id,
+      );
+      toast.success(
+        `Album "${album.title}" set to ${nextVis}${relocatedCount > 0 ? ` (${relocatedCount} zoned asset${relocatedCount === 1 ? '' : 's'} relocated)` : ''}.`,
+      );
       await onRefresh();
     } catch (err) {
       toast.error(formatUserFacingError(err));
+    } finally {
+      setBusy(false);
     }
+  };
+
+  const executeQueueUpload = async (items: UploadQueueItem[], targetAlbum: AlbumRecord) => {
+    if (items.length === 0) return;
+    pausedRef.current = false;
+    canceledRef.current = false;
+    setUploadPaused(false);
+    setUploading(true);
+
+    const targetIds = new Set(items.map((i) => i.id));
+    setUploadQueue((prev) =>
+      prev.map((q) =>
+        targetIds.has(q.id) ? { ...q, status: 'pending', progress: 0, error: undefined } : q,
+      ),
+    );
+
+    const outcome = await runConcurrentQueue(items, {
+      concurrency: 3,
+      isPaused: () => pausedRef.current,
+      isCanceled: () => canceledRef.current,
+      worker: async (item) => {
+        setUploadQueue((prev) =>
+          prev.map((q) => (q.id === item.id ? { ...q, status: 'uploading', progress: 2, error: undefined } : q)),
+        );
+        try {
+          const result = await uploadAlbumPhotoSafely({
+            file: item.file,
+            projectId: targetAlbum.projectId,
+            albumId: targetAlbum.id,
+            visibility: targetAlbum.visibility,
+            publicationStatus: targetAlbum.publicationStatus,
+            sha256: item.sha256,
+            onProgress: (pct) => {
+              setUploadQueue((prev) =>
+                prev.map((q) => (q.id === item.id ? { ...q, progress: pct } : q)),
+              );
+            },
+          });
+          setUploadQueue((prev) =>
+            prev.map((q) =>
+              q.id === item.id
+                ? { ...q, status: 'done', progress: 100, sha256: result.sha256 || q.sha256 }
+                : q,
+            ),
+          );
+        } catch (err) {
+          const message = formatUserFacingError(err);
+          setUploadQueue((prev) =>
+            prev.map((q) => (q.id === item.id ? { ...q, status: 'error', error: message } : q)),
+          );
+          throw err;
+        }
+      },
+    });
+
+    if (canceledRef.current) {
+      setUploadQueue((prev) =>
+        prev.map((q) =>
+          targetIds.has(q.id) && q.status !== 'done' && q.status !== 'error'
+            ? { ...q, status: 'canceled', progress: 0 }
+            : q,
+        ),
+      );
+    }
+
+    if (outcome.completed > 0) {
+      const parts = [
+        `Uploaded ${outcome.completed} of ${outcome.total} photograph${outcome.total === 1 ? '' : 's'}`,
+        outcome.failed > 0 ? `${outcome.failed} failed` : '',
+        outcome.canceled > 0 ? `${outcome.canceled} canceled` : '',
+      ].filter(Boolean);
+      toast.success(`${parts.join(' · ')}.`);
+      await onRefresh();
+    } else if (outcome.canceled > 0 && outcome.failed === 0) {
+      toast.info('Upload queue canceled.');
+    } else {
+      toast.error('No photographs uploaded. Check queue status details below.');
+    }
+
+    pausedRef.current = false;
+    canceledRef.current = false;
+    setUploadPaused(false);
+    setUploading(false);
   };
 
   const handleUploadFiles = async (fileList: FileList | File[]) => {
@@ -178,80 +339,67 @@ export const AdminGalleryAlbums: React.FC<AdminGalleryAlbumsProps> = ({
     if (files.length === 0) return;
 
     const initialQueue: UploadQueueItem[] = files.map((f, i) => ({
-      id: `${Date.now()}-${i}-${f.name}`,
+      id: `${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
+      file: f,
       name: f.name,
       progress: 0,
       status: 'pending',
     }));
-    setUploadQueue(initialQueue);
-    setUploading(true);
-    const paths = buildStoragePaths();
-    let uploaded = 0;
 
-    for (let i = 0; i < files.length; i += 1) {
-      const file = files[i];
-      const qId = initialQueue[i].id;
-      setUploadQueue((prev) =>
-        prev.map((q) => (q.id === qId ? { ...q, status: 'uploading', progress: 5 } : q)),
-      );
+    // Pre-compute SHA-256 digests so duplicate warnings show immediately (never skip automatically)
+    const galleryCandidates: DuplicateCandidate[] = photos
+      .filter((p) => Boolean(p.sha256))
+      .map((p) => ({
+        sha256: p.sha256,
+        label: p.caption || p.altText || p.id,
+        source: 'gallery' as const,
+      }));
+    const seenQueueCandidates: DuplicateCandidate[] = [];
+    const hydratedQueue: UploadQueueItem[] = [];
+
+    for (const item of initialQueue) {
+      let sha256: string | undefined;
       try {
-        const opt = await optimizeImageFile(file);
-        const mainPath = paths.albumPhoto(activeAlbum.projectId, activeAlbum.id, file.name);
-        const thumbPath = paths.albumThumb(activeAlbum.projectId, activeAlbum.id, file.name);
-        const [url, thumbUrl] = await Promise.all([
-          uploadBlobToStorage(mainPath, opt.blob, opt.mimeType, (pct) => {
-            setUploadQueue((prev) =>
-              prev.map((q) => (q.id === qId ? { ...q, progress: pct } : q)),
-            );
-          }),
-          uploadBlobToStorage(thumbPath, opt.thumbBlob, 'image/webp'),
-        ]);
-        await adminSavePhoto({
-          albumId: activeAlbum.id,
-          projectId: activeAlbum.projectId,
-          url,
-          thumbnailUrl: thumbUrl,
-          storagePath: mainPath,
-          caption: file.name.replace(/\.[^.]+$/, '').replace(/[-_]+/g, ' '),
-          altText: file.name,
-          mimeType: opt.mimeType,
-          sizeBytes: opt.blob.size,
-          width: opt.width,
-          height: opt.height,
-          order: albumPhotos.length + uploaded + 1,
-          visibility: activeAlbum.visibility,
-          publicationStatus: activeAlbum.publicationStatus,
-        });
-        uploaded += 1;
-        setUploadQueue((prev) =>
-          prev.map((q) => (q.id === qId ? { ...q, status: 'done', progress: 100 } : q)),
-        );
-      } catch (err) {
-        const message = formatUserFacingError(err);
-        setUploadQueue((prev) =>
-          prev.map((q) => (q.id === qId ? { ...q, status: 'error', error: message } : q)),
-        );
+        sha256 = await computeFileSha256(item.file);
+      } catch {
+        sha256 = undefined;
       }
+      const duplicateMatch = findDuplicateMediaBySha256(sha256, [
+        ...galleryCandidates,
+        ...seenQueueCandidates,
+      ]);
+      if (sha256) {
+        seenQueueCandidates.push({ sha256, label: item.name, source: 'queue' });
+      }
+      hydratedQueue.push({ ...item, sha256, duplicateMatch });
     }
 
-    if (uploaded > 0) {
-      try {
-        await adminSaveAlbum(
-          {
-            ...activeAlbum,
-            photoCount: albumPhotos.length + uploaded,
-          },
-          activeAlbum.id,
-        );
-        toast.success(`Uploaded ${uploaded} of ${files.length} photograph${files.length === 1 ? '' : 's'}.`);
-        await onRefresh();
-      } catch (err) {
-        toast.error(formatUserFacingError(err));
-      }
-    } else {
-      toast.error('No photographs uploaded. Check queue status details below.');
-    }
-    setUploading(false);
+    setUploadQueue(hydratedQueue);
+    await executeQueueUpload(hydratedQueue, activeAlbum);
+  };
+
+  const handleRetryQueueItem = async (item: UploadQueueItem) => {
+    if (!activeAlbum || uploading) return;
+    await executeQueueUpload([item], activeAlbum);
+  };
+
+  const handleRetryFailedQueue = async () => {
+    if (!activeAlbum || uploading) return;
+    const failedItems = uploadQueue.filter((q) => q.status === 'error' || q.status === 'canceled');
+    if (failedItems.length === 0) return;
+    await executeQueueUpload(failedItems, activeAlbum);
+  };
+
+  const handleToggleUploadPause = () => {
+    const next = !pausedRef.current;
+    pausedRef.current = next;
+    setUploadPaused(next);
+  };
+
+  const handleCancelUploadQueue = () => {
+    canceledRef.current = true;
+    pausedRef.current = false;
+    setUploadPaused(false);
   };
 
   const handleAddByUrl = async (e: React.FormEvent) => {
@@ -259,18 +407,16 @@ export const AdminGalleryAlbums: React.FC<AdminGalleryAlbumsProps> = ({
     if (!activeAlbum || !manualUrl.trim()) return;
     setBusy(true);
     try {
-      await adminSavePhoto({
+      await adminSavePhotoWithAlbumCount({
         albumId: activeAlbum.id,
         projectId: activeAlbum.projectId,
         url: manualUrl.trim(),
         thumbnailUrl: manualUrl.trim(),
         caption: manualCaption.trim(),
         altText: manualCaption.trim() || activeAlbum.title,
-        order: albumPhotos.length + 1,
         visibility: activeAlbum.visibility,
         publicationStatus: activeAlbum.publicationStatus,
       });
-      await adminSaveAlbum({ ...activeAlbum, photoCount: albumPhotos.length + 1 }, activeAlbum.id);
       setManualUrl('');
       setManualCaption('');
       toast.success('Photograph added to album.');
@@ -305,19 +451,27 @@ export const AdminGalleryAlbums: React.FC<AdminGalleryAlbumsProps> = ({
 
   const quickTogglePhotoVisibility = async (photo: PhotoRecord) => {
     const nextVis: VisibilityLevel = photo.visibility === 'public' ? 'private' : 'public';
+    setBusy(true);
     try {
+      const movedPatch = await relocatePhotoIfZoned(photo, nextVis);
       await adminSavePhoto(
         {
           ...photo,
+          ...movedPatch,
           visibility: nextVis,
           publicationStatus: nextVis === 'public' ? 'published' : 'private',
         },
         photo.id,
       );
+      if (activeAlbum && movedPatch.url && activeAlbum.coverUrl === photo.url) {
+        await adminSaveAlbum({ ...activeAlbum, coverUrl: movedPatch.url }, activeAlbum.id);
+      }
       toast.success(`Photo marked ${nextVis}.`);
       await onRefresh();
     } catch (err) {
       toast.error(formatUserFacingError(err));
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -326,18 +480,25 @@ export const AdminGalleryAlbums: React.FC<AdminGalleryAlbumsProps> = ({
     setBusy(true);
     try {
       const targets = albumPhotos.filter((p) => selectedPhotoIds.includes(p.id));
-      await Promise.all(
-        targets.map((photo) =>
-          adminSavePhoto(
-            {
-              ...photo,
-              visibility: nextVis,
-              publicationStatus: nextVis === 'public' ? 'published' : 'private',
-            },
-            photo.id,
-          ),
-        ),
-      );
+      let nextCoverUrl = activeAlbum?.coverUrl || '';
+      for (const photo of targets) {
+        const movedPatch = await relocatePhotoIfZoned(photo, nextVis);
+        if (movedPatch.url && activeAlbum && activeAlbum.coverUrl === photo.url) {
+          nextCoverUrl = movedPatch.url;
+        }
+        await adminSavePhoto(
+          {
+            ...photo,
+            ...movedPatch,
+            visibility: nextVis,
+            publicationStatus: nextVis === 'public' ? 'published' : 'private',
+          },
+          photo.id,
+        );
+      }
+      if (activeAlbum && nextCoverUrl && nextCoverUrl !== activeAlbum.coverUrl) {
+        await adminSaveAlbum({ ...activeAlbum, coverUrl: nextCoverUrl }, activeAlbum.id);
+      }
       toast.success(`Updated ${targets.length} photograph${targets.length === 1 ? '' : 's'} to ${nextVis}.`);
       setSelectedPhotoIds([]);
       await onRefresh();
@@ -354,13 +515,12 @@ export const AdminGalleryAlbums: React.FC<AdminGalleryAlbumsProps> = ({
     try {
       const targets = albumPhotos.filter((p) => selectedPhotoIds.includes(p.id));
       for (const photo of targets) {
-        await adminDeletePhoto(photo.id);
-        await removeFromStorage(photo.storagePath);
+        const deleted = await adminDeletePhotoWithAlbumCount(photo.id);
+        await Promise.allSettled([
+          removeFromStorage(deleted.storagePath || photo.storagePath),
+          removeFromStorage(deleted.thumbnailStoragePath || photo.thumbnailStoragePath),
+        ]);
       }
-      await adminSaveAlbum(
-        { ...activeAlbum, photoCount: Math.max(0, albumPhotos.length - targets.length) },
-        activeAlbum.id,
-      );
       toast.success(`Deleted ${targets.length} photograph${targets.length === 1 ? '' : 's'}.`);
       setSelectedPhotoIds([]);
       setBulkDeleteConfirm(false);
@@ -396,12 +556,11 @@ export const AdminGalleryAlbums: React.FC<AdminGalleryAlbumsProps> = ({
     if (!deletePhotoTarget || !activeAlbum) return;
     setBusy(true);
     try {
-      await adminDeletePhoto(deletePhotoTarget.id);
-      await removeFromStorage(deletePhotoTarget.storagePath);
-      await adminSaveAlbum(
-        { ...activeAlbum, photoCount: Math.max(0, albumPhotos.length - 1) },
-        activeAlbum.id,
-      );
+      const deleted = await adminDeletePhotoWithAlbumCount(deletePhotoTarget.id);
+      await Promise.allSettled([
+        removeFromStorage(deleted.storagePath || deletePhotoTarget.storagePath),
+        removeFromStorage(deleted.thumbnailStoragePath || deletePhotoTarget.thumbnailStoragePath),
+      ]);
       toast.success('Photograph deleted.');
       setDeletePhotoTarget(null);
       await onRefresh();
@@ -644,49 +803,111 @@ export const AdminGalleryAlbums: React.FC<AdminGalleryAlbumsProps> = ({
           {/* Per-File Upload Queue */}
           {uploadQueue.length > 0 && (
             <div className="rounded-lg border border-[#252D3C] bg-[#0B0E14] p-4 space-y-2.5">
-              <div className="flex items-center justify-between text-xs font-medium text-[#E8ECF2]">
-                <span>Upload Queue ({uploadQueue.filter((q) => q.status === 'done').length} / {uploadQueue.length})</span>
-                {!uploading && (
-                  <button
-                    type="button"
-                    onClick={() => setUploadQueue([])}
-                    className="text-[#93A0B4] hover:text-white"
-                  >
-                    Dismiss
-                  </button>
-                )}
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-[#E8ECF2]">
+                <span>
+                  Upload Queue ({uploadQueue.filter((q) => q.status === 'done').length} / {uploadQueue.length}) · 3 concurrent
+                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  {uploading && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={handleToggleUploadPause}
+                        className="inline-flex items-center gap-1 rounded border border-amber-500/45 bg-amber-500/12 px-2 py-1 text-[11px] text-amber-200 hover:bg-amber-500/20"
+                      >
+                        {uploadPaused ? <Play className="h-3 w-3" /> : <Pause className="h-3 w-3" />}
+                        {uploadPaused ? 'Resume' : 'Pause'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleCancelUploadQueue}
+                        className="inline-flex items-center gap-1 rounded border border-red-500/45 bg-red-500/12 px-2 py-1 text-[11px] text-red-200 hover:bg-red-500/20"
+                      >
+                        <StopCircle className="h-3 w-3" />
+                        Cancel
+                      </button>
+                    </>
+                  )}
+                  {!uploading && uploadQueue.some((q) => q.status === 'error' || q.status === 'canceled') && (
+                    <button
+                      type="button"
+                      onClick={() => void handleRetryFailedQueue()}
+                      className="inline-flex items-center gap-1 rounded border border-amber-500/45 bg-amber-500/12 px-2 py-1 text-[11px] text-amber-200 hover:bg-amber-500/20"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      Retry Failed
+                    </button>
+                  )}
+                  {!uploading && (
+                    <button
+                      type="button"
+                      onClick={() => setUploadQueue([])}
+                      className="text-[#93A0B4] hover:text-white"
+                    >
+                      Dismiss
+                    </button>
+                  )}
+                </div>
               </div>
-              <div className="space-y-2 max-h-44 overflow-y-auto">
+              <div className="space-y-2 max-h-52 overflow-y-auto">
                 {uploadQueue.map((item) => (
                   <div key={item.id} className="text-xs space-y-1">
                     <div className="flex items-center justify-between gap-3">
-                      <span className="truncate text-[#C2CBD8]">{item.name}</span>
-                      <span
-                        className={`font-mono-nums shrink-0 ${
-                          item.status === 'done'
-                            ? 'text-emerald-400'
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="truncate text-[#C2CBD8]">{item.name}</span>
+                        {item.duplicateMatch && (
+                          <span
+                            className="inline-flex items-center gap-1 rounded border border-amber-500/40 bg-amber-500/12 px-1.5 py-0.5 text-[10px] text-amber-300 shrink-0"
+                            title={`Matches ${item.duplicateMatch.source}: ${item.duplicateMatch.label}`}
+                          >
+                            <AlertTriangle className="h-2.5 w-2.5" />
+                            Dup
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {(item.status === 'error' || item.status === 'canceled') && !uploading && (
+                          <button
+                            type="button"
+                            onClick={() => void handleRetryQueueItem(item)}
+                            className="inline-flex items-center gap-1 text-[10px] text-[#7BC0FF] hover:text-white"
+                          >
+                            <RotateCcw className="h-3 w-3" /> Retry
+                          </button>
+                        )}
+                        <span
+                          className={`font-mono-nums ${
+                            item.status === 'done'
+                              ? 'text-emerald-400'
+                              : item.status === 'error'
+                                ? 'text-red-400'
+                                : item.status === 'canceled'
+                                  ? 'text-amber-300'
+                                  : 'text-[#52A0FF]'
+                          }`}
+                        >
+                          {item.status === 'done'
+                            ? 'Done'
                             : item.status === 'error'
-                              ? 'text-red-400'
-                              : 'text-[#52A0FF]'
-                        }`}
-                      >
-                        {item.status === 'done'
-                          ? 'Done'
-                          : item.status === 'error'
-                            ? 'Failed'
-                            : item.status === 'uploading'
-                              ? `${item.progress}%`
-                              : 'Queued'}
-                      </span>
+                              ? 'Failed'
+                              : item.status === 'canceled'
+                                ? 'Canceled'
+                                : item.status === 'uploading'
+                                  ? `${item.progress}%`
+                                  : 'Queued'}
+                        </span>
+                      </div>
                     </div>
                     <div className="h-1 w-full rounded bg-[#171C26] overflow-hidden">
                       <div
                         className={`h-full transition-all ${
                           item.status === 'error'
                             ? 'bg-red-500'
-                            : item.status === 'done'
-                              ? 'bg-emerald-400'
-                              : 'bg-[#2E8BFF]'
+                            : item.status === 'canceled'
+                              ? 'bg-amber-400'
+                              : item.status === 'done'
+                                ? 'bg-emerald-400'
+                                : 'bg-[#2E8BFF]'
                         }`}
                         style={{ width: `${item.status === 'error' ? 100 : item.progress}%` }}
                       />

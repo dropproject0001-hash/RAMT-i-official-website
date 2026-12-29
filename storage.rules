@@ -84,6 +84,95 @@ service firebase.storage {
       allow delete: if isSuperAdmin() && isValidSegment(projectId) && isValidSegment(fileName);
     }
 
+    // Staged visibility-scoped album zones (new uploads write here)
+    // Public zone — readable by visitors, writable only by Super Admin
+    match /projects/{projectId}/albums/{albumId}/public/{fileName} {
+      allow read: if isValidSegment(projectId) && isValidSegment(albumId) && isValidSegment(fileName);
+      allow create, update: if isSuperAdmin()
+        && isValidSegment(projectId)
+        && isValidSegment(albumId)
+        && isValidSegment(fileName)
+        && isImage()
+        && isUnderBytes(12 * 1024 * 1024);
+      allow delete: if isSuperAdmin()
+        && isValidSegment(projectId)
+        && isValidSegment(albumId)
+        && isValidSegment(fileName);
+    }
+
+    match /projects/{projectId}/albums/{albumId}/public/thumbs/{fileName} {
+      allow read: if isValidSegment(projectId) && isValidSegment(albumId) && isValidSegment(fileName);
+      allow create, update: if isSuperAdmin()
+        && isValidSegment(projectId)
+        && isValidSegment(albumId)
+        && isValidSegment(fileName)
+        && isImage()
+        && isUnderBytes(12 * 1024 * 1024);
+      allow delete: if isSuperAdmin()
+        && isValidSegment(projectId)
+        && isValidSegment(albumId)
+        && isValidSegment(fileName);
+    }
+
+    // Restricted zone — verified signed-in users may read; Super Admin writes
+    match /projects/{projectId}/albums/{albumId}/restricted/{fileName} {
+      allow read: if isVerified() && isValidSegment(projectId) && isValidSegment(albumId) && isValidSegment(fileName);
+      allow create, update: if isSuperAdmin()
+        && isValidSegment(projectId)
+        && isValidSegment(albumId)
+        && isValidSegment(fileName)
+        && isImage()
+        && isUnderBytes(12 * 1024 * 1024);
+      allow delete: if isSuperAdmin()
+        && isValidSegment(projectId)
+        && isValidSegment(albumId)
+        && isValidSegment(fileName);
+    }
+
+    match /projects/{projectId}/albums/{albumId}/restricted/thumbs/{fileName} {
+      allow read: if isVerified() && isValidSegment(projectId) && isValidSegment(albumId) && isValidSegment(fileName);
+      allow create, update: if isSuperAdmin()
+        && isValidSegment(projectId)
+        && isValidSegment(albumId)
+        && isValidSegment(fileName)
+        && isImage()
+        && isUnderBytes(12 * 1024 * 1024);
+      allow delete: if isSuperAdmin()
+        && isValidSegment(projectId)
+        && isValidSegment(albumId)
+        && isValidSegment(fileName);
+    }
+
+    // Private zone — strictly Super Admin only (read, write, delete)
+    match /projects/{projectId}/albums/{albumId}/private/{fileName} {
+      allow read: if isSuperAdmin() && isValidSegment(projectId) && isValidSegment(albumId) && isValidSegment(fileName);
+      allow create, update: if isSuperAdmin()
+        && isValidSegment(projectId)
+        && isValidSegment(albumId)
+        && isValidSegment(fileName)
+        && isImage()
+        && isUnderBytes(12 * 1024 * 1024);
+      allow delete: if isSuperAdmin()
+        && isValidSegment(projectId)
+        && isValidSegment(albumId)
+        && isValidSegment(fileName);
+    }
+
+    match /projects/{projectId}/albums/{albumId}/private/thumbs/{fileName} {
+      allow read: if isSuperAdmin() && isValidSegment(projectId) && isValidSegment(albumId) && isValidSegment(fileName);
+      allow create, update: if isSuperAdmin()
+        && isValidSegment(projectId)
+        && isValidSegment(albumId)
+        && isValidSegment(fileName)
+        && isImage()
+        && isUnderBytes(12 * 1024 * 1024);
+      allow delete: if isSuperAdmin()
+        && isValidSegment(projectId)
+        && isValidSegment(albumId)
+        && isValidSegment(fileName);
+    }
+
+    // Legacy unzoned album paths — kept readable for existing public URLs; new writes should use zoned paths above
     match /projects/{projectId}/albums/{albumId}/{fileName} {
       allow read: if isValidSegment(projectId) && isValidSegment(albumId) && isValidSegment(fileName);
       allow create, update: if isSuperAdmin()

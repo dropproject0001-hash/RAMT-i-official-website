@@ -15,6 +15,7 @@ import {
   MAX_VIDEO_BYTES,
   MAX_DOC_BYTES,
   getDocumentStorageZone,
+  getAlbumStorageZone,
   classifyStorageError,
   type StorageErrorKind,
 } from './storageHelpers';
@@ -226,6 +227,85 @@ export async function relocateStorageDocument(
   return uploaded;
 }
 
+export async function uploadAlbumBlobToStorage(
+  storagePath: string,
+  blob: Blob,
+  contentType: string,
+  visibility: DocumentVisibility,
+  onProgress?: (pct: number) => void,
+): Promise<string> {
+  try {
+    const uploadedRef = await putBlobRaw(storagePath, blob, contentType, onProgress);
+    if (visibility === 'public') {
+      return await getDownloadURL(uploadedRef);
+    }
+    return `storage://${storagePath}`;
+  } catch (err) {
+    throw formatClassifiedError(err);
+  }
+}
+
+export async function relocateAlbumPhotoAssets(input: {
+  oldStoragePath?: string;
+  oldThumbPath?: string;
+  projectId: string;
+  albumId: string;
+  fileName: string;
+  nextVisibility: DocumentVisibility;
+}): Promise<{
+  storagePath: string;
+  thumbnailStoragePath?: string;
+  url: string;
+  thumbnailUrl?: string;
+}> {
+  if (!input.oldStoragePath || input.oldStoragePath.startsWith('gdrive://')) {
+    return {
+      storagePath: input.oldStoragePath || '',
+      thumbnailStoragePath: input.oldThumbPath,
+      url: '',
+      thumbnailUrl: undefined,
+    };
+  }
+  const paths = buildStoragePaths();
+  const mainBlob = await fetchStorageBlob(input.oldStoragePath);
+  const nextMainPath = paths.albumPhoto(input.projectId, input.albumId, input.fileName, input.nextVisibility);
+  const nextMainUrl = await uploadAlbumBlobToStorage(
+    nextMainPath,
+    mainBlob,
+    mainBlob.type || 'image/webp',
+    input.nextVisibility,
+  );
+
+  let nextThumbPath: string | undefined;
+  let nextThumbUrl: string | undefined;
+  if (input.oldThumbPath && !input.oldThumbPath.startsWith('gdrive://')) {
+    try {
+      const thumbBlob = await fetchStorageBlob(input.oldThumbPath);
+      nextThumbPath = paths.albumThumb(input.projectId, input.albumId, input.fileName, input.nextVisibility);
+      nextThumbUrl = await uploadAlbumBlobToStorage(
+        nextThumbPath,
+        thumbBlob,
+        thumbBlob.type || 'image/webp',
+        input.nextVisibility,
+      );
+    } catch (err) {
+      console.warn('Thumbnail relocation skipped:', err);
+    }
+  }
+
+  await Promise.allSettled([
+    removeFromStorage(input.oldStoragePath),
+    input.oldThumbPath ? removeFromStorage(input.oldThumbPath) : Promise.resolve(),
+  ]);
+
+  return {
+    storagePath: nextMainPath,
+    thumbnailStoragePath: nextThumbPath,
+    url: nextMainUrl,
+    thumbnailUrl: nextThumbUrl,
+  };
+}
+
 export async function removeFromStorage(storagePath?: string): Promise<void> {
   if (!storagePath || storagePath.startsWith('gdrive://')) return;
   try {
@@ -243,10 +323,16 @@ export function buildStoragePaths() {
       `projects/${projectId}/banners/${Date.now()}-${sanitizeStorageFileName(fileName)}.webp`,
     projectVideo: (projectId: string, fileName: string) =>
       `projects/${projectId}/videos/${Date.now()}-${sanitizeStorageFileName(fileName)}`,
-    albumPhoto: (projectId: string, albumId: string, fileName: string) =>
-      `projects/${projectId}/albums/${albumId}/${Date.now()}-${sanitizeStorageFileName(fileName)}.webp`,
-    albumThumb: (projectId: string, albumId: string, fileName: string) =>
-      `projects/${projectId}/albums/${albumId}/thumbs/${Date.now()}-${sanitizeStorageFileName(fileName)}.webp`,
+    albumPhoto: (projectId: string, albumId: string, fileName: string, visibility: DocumentVisibility = 'private') => {
+      const zone = getAlbumStorageZone(visibility);
+      const unique = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      return `projects/${projectId}/albums/${albumId}/${zone}/${unique}-${sanitizeStorageFileName(fileName)}.webp`;
+    },
+    albumThumb: (projectId: string, albumId: string, fileName: string, visibility: DocumentVisibility = 'private') => {
+      const zone = getAlbumStorageZone(visibility);
+      const unique = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      return `projects/${projectId}/albums/${albumId}/${zone}/thumbs/${unique}-${sanitizeStorageFileName(fileName)}.webp`;
+    },
     projectDocument: (projectId: string, fileName: string, visibility: DocumentVisibility = 'private') => {
       const zone = getDocumentStorageZone(visibility);
       return `projects/${projectId}/documents/${zone}/${Date.now()}-${sanitizeStorageFileName(fileName)}`;
@@ -255,8 +341,10 @@ export function buildStoragePaths() {
       `site/branding/${Date.now()}-${sanitizeStorageFileName(fileName)}.webp`,
     siteBanner: (fileName: string) =>
       `site/banners/${Date.now()}-${sanitizeStorageFileName(fileName)}.webp`,
-    siteMedia: (fileName: string) =>
-      `site/media/${Date.now()}-${sanitizeStorageFileName(fileName)}.webp`,
+    siteMedia: (fileName: string) => {
+      const unique = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      return `site/media/${unique}-${sanitizeStorageFileName(fileName)}.webp`;
+    },
     healthcheckProbe: (fileName = 'probe.txt') =>
       `_healthcheck/${Date.now()}-${sanitizeStorageFileName(fileName)}`,
   };

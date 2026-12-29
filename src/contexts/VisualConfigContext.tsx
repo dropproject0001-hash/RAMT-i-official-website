@@ -72,11 +72,17 @@ export const VisualConfigProvider: React.FC<{ children: React.ReactNode }> = ({ 
     const vars = buildVisualCssVariables(effectiveConfig);
     const root = document.documentElement;
     for (const [key, val] of Object.entries(vars)) {
-      if (key.startsWith('--') && typeof val === 'string') {
+      if (
+        key.startsWith('--') &&
+        typeof val === 'string' &&
+        key !== '--ramti-font-display' &&
+        key !== '--ramti-font-body' &&
+        key !== '--ramti-card-radius'
+      ) {
         root.style.setProperty(key, val);
       }
     }
-    // Also synchronize foundational canvas tokens with active theme
+    // Synchronize foundational canvas & editorial accent tokens with active theme + industrial finish
     root.style.setProperty('--bg-canvas', effectiveConfig.theme.bgBase);
     root.style.setProperty('--bg-surface', effectiveConfig.theme.surfaceColor);
     root.style.setProperty('--bg-elevated', activeTokens.elevatedColor);
@@ -84,6 +90,7 @@ export const VisualConfigProvider: React.FC<{ children: React.ReactNode }> = ({ 
     root.style.setProperty('--text-primary', effectiveConfig.theme.textPrimary);
     root.style.setProperty('--text-secondary', effectiveConfig.theme.textSecondary);
     root.style.setProperty('--accent-electric', effectiveConfig.theme.primaryColor);
+    root.style.setProperty('--accent', effectiveConfig.theme.primaryColor);
   }, [effectiveConfig, activeTokens]);
 
   const value = useMemo<VisualConfigContextValue>(

@@ -1,12 +1,27 @@
-import React, { useMemo, useState } from 'react';
-import { Copy, FolderSync, HardDrive, Search, Trash2, UploadCloud } from 'lucide-react';
-import { adminDeleteMediaAsset, adminSaveMediaAsset } from '../../lib/repository';
+import React, { useMemo, useRef, useState } from 'react';
 import {
-  buildStoragePaths,
-  optimizeImageFile,
-  removeFromStorage,
-  uploadBlobToStorage,
-} from '../../lib/mediaUtils';
+  AlertTriangle,
+  Copy,
+  FolderSync,
+  HardDrive,
+  Pause,
+  Play,
+  RotateCcw,
+  Search,
+  StopCircle,
+  Trash2,
+  UploadCloud,
+} from 'lucide-react';
+import { adminDeleteMediaAsset } from '../../lib/repository';
+import { removeFromStorage } from '../../lib/mediaUtils';
+import { computeFileSha256 } from '../../lib/projectFiles';
+import { uploadMediaAssetSafely } from '../../lib/albumPhotoUpload';
+import {
+  findDuplicateMediaBySha256,
+  runConcurrentQueue,
+  type DuplicateCandidate,
+  type DuplicateMatch,
+} from '../../lib/mediaQueueHelpers';
 import { formatUserFacingError } from '../../lib/firestoreErrors';
 import type { MediaAssetKind, MediaAssetRecord, PhotoRecord, ProjectRecord } from '../../lib/types';
 import { useToast } from '../../contexts/ToastContext';
@@ -14,6 +29,18 @@ import { SafeImage } from '../../components/SafeImage';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
 import { GoogleDriveBrowser } from '../../components/GoogleDriveBrowser';
 import { DriveStorageQuotaWidget } from '../../components/DriveStorageQuotaWidget';
+
+interface LibraryUploadItem {
+  id: string;
+  file: File;
+  name: string;
+  kind: MediaAssetKind;
+  progress: number;
+  status: 'pending' | 'uploading' | 'done' | 'error' | 'canceled';
+  sha256?: string;
+  duplicateMatch?: DuplicateMatch | null;
+  error?: string;
+}
 
 interface AdminMediaLibraryProps {
   mediaAssets: MediaAssetRecord[];
@@ -34,8 +61,12 @@ export const AdminMediaLibrary: React.FC<AdminMediaLibraryProps> = ({
   const [kindFilter, setKindFilter] = useState<string>('all');
   const [uploadKind, setUploadKind] = useState<MediaAssetKind>('Branding');
   const [uploading, setUploading] = useState(false);
+  const [uploadPaused, setUploadPaused] = useState(false);
+  const [uploadQueue, setUploadQueue] = useState<LibraryUploadItem[]>([]);
   const [deleteTarget, setDeleteTarget] = useState<MediaAssetRecord | null>(null);
   const [busy, setBusy] = useState(false);
+  const pausedRef = useRef(false);
+  const canceledRef = useRef(false);
 
   const items = useMemo(() => {
     const out: Array<{
@@ -75,39 +106,154 @@ export const AdminMediaLibrary: React.FC<AdminMediaLibraryProps> = ({
     }
   };
 
+  const executeQueueUpload = async (items: LibraryUploadItem[]) => {
+    if (items.length === 0) return;
+    pausedRef.current = false;
+    canceledRef.current = false;
+    setUploadPaused(false);
+    setUploading(true);
+
+    const targetIds = new Set(items.map((i) => i.id));
+    setUploadQueue((prev) =>
+      prev.map((q) =>
+        targetIds.has(q.id) ? { ...q, status: 'pending', progress: 0, error: undefined } : q,
+      ),
+    );
+
+    const outcome = await runConcurrentQueue(items, {
+      concurrency: 3,
+      isPaused: () => pausedRef.current,
+      isCanceled: () => canceledRef.current,
+      worker: async (item) => {
+        setUploadQueue((prev) =>
+          prev.map((q) => (q.id === item.id ? { ...q, status: 'uploading', progress: 2, error: undefined } : q)),
+        );
+        try {
+          const result = await uploadMediaAssetSafely({
+            file: item.file,
+            kind: item.kind,
+            sha256: item.sha256,
+            onProgress: (pct) => {
+              setUploadQueue((prev) =>
+                prev.map((q) => (q.id === item.id ? { ...q, progress: pct } : q)),
+              );
+            },
+          });
+          setUploadQueue((prev) =>
+            prev.map((q) =>
+              q.id === item.id
+                ? { ...q, status: 'done', progress: 100, sha256: result.sha256 || q.sha256 }
+                : q,
+            ),
+          );
+        } catch (err) {
+          const message = formatUserFacingError(err);
+          setUploadQueue((prev) =>
+            prev.map((q) => (q.id === item.id ? { ...q, status: 'error', error: message } : q)),
+          );
+          throw err;
+        }
+      },
+    });
+
+    if (canceledRef.current) {
+      setUploadQueue((prev) =>
+        prev.map((q) =>
+          targetIds.has(q.id) && q.status !== 'done' && q.status !== 'error'
+            ? { ...q, status: 'canceled', progress: 0 }
+            : q,
+        ),
+      );
+    }
+
+    if (outcome.completed > 0) {
+      const parts = [
+        `Uploaded ${outcome.completed} of ${outcome.total} asset${outcome.total === 1 ? '' : 's'}`,
+        outcome.failed > 0 ? `${outcome.failed} failed` : '',
+        outcome.canceled > 0 ? `${outcome.canceled} canceled` : '',
+      ].filter(Boolean);
+      toast.success(`${parts.join(' · ')}.`);
+      await onRefresh();
+    } else if (outcome.canceled > 0 && outcome.failed === 0) {
+      toast.info('Upload queue canceled.');
+    } else {
+      toast.error('No assets uploaded. Check queue status details below.');
+    }
+
+    pausedRef.current = false;
+    canceledRef.current = false;
+    setUploadPaused(false);
+    setUploading(false);
+  };
+
   const handleUploadFiles = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
     const files = Array.from(fileList);
-    setUploading(true);
-    let count = 0;
-    try {
-      const paths = buildStoragePaths();
-      for (const file of files) {
-        const opt = await optimizeImageFile(file, uploadKind === 'Logo' ? 640 : 1800);
-        const storagePath = paths.siteMedia(file.name);
-        const thumbPath = paths.siteMedia(`thumb-${file.name}`);
-        const [url, thumbnailUrl] = await Promise.all([
-          uploadBlobToStorage(storagePath, opt.blob, opt.mimeType),
-          uploadBlobToStorage(thumbPath, opt.thumbBlob, 'image/webp'),
-        ]);
-        await adminSaveMediaAsset({
-          label: file.name.replace(/\.[^.]+$/, '').replace(/[-_]+/g, ' '),
-          kind: uploadKind,
-          url,
-          thumbnailUrl,
-          storagePath,
-          mimeType: opt.mimeType,
-          sizeBytes: opt.blob.size,
-        });
-        count += 1;
+
+    const existingCandidates: DuplicateCandidate[] = [
+      ...mediaAssets
+        .filter((m) => Boolean(m.sha256))
+        .map((m) => ({ sha256: m.sha256, label: m.label, source: 'library' as const })),
+      ...photos
+        .filter((p) => Boolean(p.sha256))
+        .map((p) => ({ sha256: p.sha256, label: p.caption || p.altText || p.id, source: 'gallery' as const })),
+    ];
+    const seenQueueCandidates: DuplicateCandidate[] = [];
+    const hydratedQueue: LibraryUploadItem[] = [];
+
+    for (let i = 0; i < files.length; i += 1) {
+      const file = files[i];
+      let sha256: string | undefined;
+      try {
+        sha256 = await computeFileSha256(file);
+      } catch {
+        sha256 = undefined;
       }
-      toast.success(`Uploaded ${count} asset${count === 1 ? '' : 's'} to Media Library.`);
-      await onRefresh();
-    } catch (err) {
-      toast.error(formatUserFacingError(err));
-    } finally {
-      setUploading(false);
+      const duplicateMatch = findDuplicateMediaBySha256(sha256, [
+        ...existingCandidates,
+        ...seenQueueCandidates,
+      ]);
+      if (sha256) {
+        seenQueueCandidates.push({ sha256, label: file.name, source: 'queue' });
+      }
+      hydratedQueue.push({
+        id: `${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
+        file,
+        name: file.name,
+        kind: uploadKind,
+        progress: 0,
+        status: 'pending',
+        sha256,
+        duplicateMatch,
+      });
     }
+
+    setUploadQueue(hydratedQueue);
+    await executeQueueUpload(hydratedQueue);
+  };
+
+  const handleRetryQueueItem = async (item: LibraryUploadItem) => {
+    if (uploading) return;
+    await executeQueueUpload([item]);
+  };
+
+  const handleRetryFailedQueue = async () => {
+    if (uploading) return;
+    const failed = uploadQueue.filter((q) => q.status === 'error' || q.status === 'canceled');
+    if (failed.length === 0) return;
+    await executeQueueUpload(failed);
+  };
+
+  const handleToggleUploadPause = () => {
+    const next = !pausedRef.current;
+    pausedRef.current = next;
+    setUploadPaused(next);
+  };
+
+  const handleCancelUploadQueue = () => {
+    canceledRef.current = true;
+    pausedRef.current = false;
+    setUploadPaused(false);
   };
 
   const confirmDelete = async () => {
@@ -115,7 +261,10 @@ export const AdminMediaLibrary: React.FC<AdminMediaLibraryProps> = ({
     setBusy(true);
     try {
       await adminDeleteMediaAsset(deleteTarget.id, deleteTarget.label);
-      await removeFromStorage(deleteTarget.storagePath);
+      await Promise.allSettled([
+        removeFromStorage(deleteTarget.storagePath),
+        removeFromStorage(deleteTarget.thumbnailStoragePath),
+      ]);
       toast.success(`Deleted "${deleteTarget.label}".`);
       setDeleteTarget(null);
       await onRefresh();
@@ -207,6 +356,125 @@ export const AdminMediaLibrary: React.FC<AdminMediaLibraryProps> = ({
         </div>
       ) : (
         <>
+
+      {/* Upload Queue */}
+      {uploadQueue.length > 0 && (
+        <div className="rounded-lg border border-[#252D3C] bg-[#0B0E14] p-4 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-[#E8ECF2]">
+            <span>
+              Upload Queue ({uploadQueue.filter((q) => q.status === 'done').length} / {uploadQueue.length}) · 3 concurrent
+            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              {uploading && (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleToggleUploadPause}
+                    className="inline-flex items-center gap-1 rounded border border-amber-500/45 bg-amber-500/12 px-2 py-1 text-[11px] text-amber-200 hover:bg-amber-500/20"
+                  >
+                    {uploadPaused ? <Play className="h-3 w-3" /> : <Pause className="h-3 w-3" />}
+                    {uploadPaused ? 'Resume' : 'Pause'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleCancelUploadQueue}
+                    className="inline-flex items-center gap-1 rounded border border-red-500/45 bg-red-500/12 px-2 py-1 text-[11px] text-red-200 hover:bg-red-500/20"
+                  >
+                    <StopCircle className="h-3 w-3" />
+                    Cancel
+                  </button>
+                </>
+              )}
+              {!uploading && uploadQueue.some((q) => q.status === 'error' || q.status === 'canceled') && (
+                <button
+                  type="button"
+                  onClick={() => void handleRetryFailedQueue()}
+                  className="inline-flex items-center gap-1 rounded border border-amber-500/45 bg-amber-500/12 px-2 py-1 text-[11px] text-amber-200 hover:bg-amber-500/20"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  Retry Failed
+                </button>
+              )}
+              {!uploading && (
+                <button
+                  type="button"
+                  onClick={() => setUploadQueue([])}
+                  className="text-[#93A0B4] hover:text-white"
+                >
+                  Dismiss
+                </button>
+              )}
+            </div>
+          </div>
+          <div className="space-y-2 max-h-48 overflow-y-auto">
+            {uploadQueue.map((item) => (
+              <div key={item.id} className="text-xs space-y-1">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="truncate text-[#C2CBD8]">{item.name}</span>
+                    {item.duplicateMatch && (
+                      <span
+                        className="inline-flex items-center gap-1 rounded border border-amber-500/40 bg-amber-500/12 px-1.5 py-0.5 text-[10px] text-amber-300 shrink-0"
+                        title={`Matches ${item.duplicateMatch.source}: ${item.duplicateMatch.label}`}
+                      >
+                        <AlertTriangle className="h-2.5 w-2.5" />
+                        Dup ({item.duplicateMatch.source})
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {(item.status === 'error' || item.status === 'canceled') && !uploading && (
+                      <button
+                        type="button"
+                        onClick={() => void handleRetryQueueItem(item)}
+                        className="inline-flex items-center gap-1 text-[10px] text-[#7BC0FF] hover:text-white"
+                      >
+                        <RotateCcw className="h-3 w-3" /> Retry
+                      </button>
+                    )}
+                    <span
+                      className={`font-mono-nums ${
+                        item.status === 'done'
+                          ? 'text-emerald-400'
+                          : item.status === 'error'
+                            ? 'text-red-400'
+                            : item.status === 'canceled'
+                              ? 'text-amber-300'
+                              : 'text-[#52A0FF]'
+                      }`}
+                    >
+                      {item.status === 'done'
+                        ? 'Done'
+                        : item.status === 'error'
+                          ? 'Failed'
+                          : item.status === 'canceled'
+                            ? 'Canceled'
+                            : item.status === 'uploading'
+                              ? `${item.progress}%`
+                              : 'Queued'}
+                    </span>
+                  </div>
+                </div>
+                <div className="h-1 w-full rounded bg-[#171C26] overflow-hidden">
+                  <div
+                    className={`h-full transition-all ${
+                      item.status === 'error'
+                        ? 'bg-red-500'
+                        : item.status === 'canceled'
+                          ? 'bg-amber-400'
+                          : item.status === 'done'
+                            ? 'bg-emerald-400'
+                            : 'bg-[#2E8BFF]'
+                    }`}
+                    style={{ width: `${item.status === 'error' ? 100 : item.progress}%` }}
+                  />
+                </div>
+                {item.error && <div className="text-[11px] text-red-400">{item.error}</div>}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Filters */}
       <div className="flex flex-col sm:flex-row gap-3 sm:items-center justify-between">

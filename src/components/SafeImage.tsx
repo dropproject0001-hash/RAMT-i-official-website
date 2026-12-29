@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Layers } from 'lucide-react';
 import { safeUrl } from '../lib/types';
+import { fetchStorageBlob } from '../lib/mediaUtils';
 
 interface SafeImageProps {
   src?: string;
@@ -22,8 +23,35 @@ export const SafeImage: React.FC<SafeImageProps> = ({
   onLoad,
 }) => {
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
-  const validSrc = safeUrl(src);
-  const failed = Boolean(validSrc && failedSrc === validSrc);
+  const [resolvedBlobUrl, setResolvedBlobUrl] = useState<string | null>(null);
+  const isStoragePointer = Boolean(src && src.startsWith('storage://'));
+
+  useEffect(() => {
+    if (!isStoragePointer || !src) {
+      setResolvedBlobUrl(null);
+      return;
+    }
+    let active = true;
+    let objectUrl: string | null = null;
+    const path = src.slice('storage://'.length);
+    setFailedSrc(null);
+    fetchStorageBlob(path)
+      .then((blob) => {
+        if (!active) return;
+        objectUrl = URL.createObjectURL(blob);
+        setResolvedBlobUrl(objectUrl);
+      })
+      .catch(() => {
+        if (active) setFailedSrc(src);
+      });
+    return () => {
+      active = false;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [isStoragePointer, src]);
+
+  const validSrc = isStoragePointer ? resolvedBlobUrl || '' : safeUrl(src);
+  const failed = Boolean(src && failedSrc === src) || Boolean(validSrc && failedSrc === validSrc);
 
   if (!validSrc || failed) {
     return (
@@ -49,7 +77,7 @@ export const SafeImage: React.FC<SafeImageProps> = ({
       loading={loading}
       referrerPolicy="no-referrer"
       onLoad={onLoad}
-      onError={() => setFailedSrc(validSrc)}
+      onError={() => setFailedSrc(isStoragePointer ? src || validSrc : validSrc)}
       className={className}
       style={style}
     />
