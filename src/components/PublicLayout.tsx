@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
-import { Bell, BookOpen, Grid3X3, Home, LayoutGrid, Mail, Menu, Moon, Search, Sun, X } from 'lucide-react';
+import { Bell, BookOpen, Download, Grid3X3, Home, LayoutGrid, Mail, Menu, Moon, Search, Shield, Sun, X } from 'lucide-react';
 import { getPublicSiteSettings } from '../lib/repository';
 import type { DocumentRecord, SiteSettingsRecord } from '../lib/types';
 import { useVisualConfig } from '../contexts/VisualConfigContext';
@@ -15,6 +15,8 @@ import { DocumentViewerModal } from './DocumentViewerModal';
 import { AmbientBackdrop } from './AmbientBackdrop';
 import { SoundControlWidget } from './SoundControlWidget';
 import { ThemePalettePicker } from './ThemePalettePicker';
+import { ExecutiveSubscriptionModal } from './ExecutiveSubscriptionModal';
+import { DirectAppDownloadModal } from './DirectAppDownloadModal';
 
 const GRID_PREF_STORAGE_KEY = 'ramti_grid_effect_pref_v1';
 
@@ -33,6 +35,8 @@ function readStoredGridPref(): boolean | null {
 export interface PublicOutletContext {
   settings: SiteSettingsRecord | null;
   openSearch: (mode?: 'catalog' | 'ai') => void;
+  openSubscription: () => void;
+  openDirectInstaller: () => void;
 }
 
 export const PublicHeaderBar: React.FC<{
@@ -608,6 +612,21 @@ export const PublicLayout: React.FC = () => {
     });
   }, [playSound, visualConfig.effects.circuitGrid]);
 
+  const [subModalOpen, setSubModalOpen] = useState(false);
+  const [installModalOpen, setInstallModalOpen] = useState(false);
+
+  const openSubscription = useCallback(() => {
+    playSound('diagnostic-click');
+    setSubModalOpen(true);
+    setMobileOpen(false);
+  }, [playSound]);
+
+  const openDirectInstaller = useCallback(() => {
+    playSound('diagnostic-click');
+    setInstallModalOpen(true);
+    setMobileOpen(false);
+  }, [playSound]);
+
   const openSearch = useCallback((mode: 'catalog' | 'ai' = 'catalog') => {
     setSearchMode(mode);
     setSearchOpen(true);
@@ -649,6 +668,29 @@ export const PublicLayout: React.FC = () => {
         color: visualConfig.theme.textPrimary,
       }}
     >
+      {/* Top Banner Quick Access for Executive Subscription & Direct App Installer */}
+      <div className="bg-gradient-to-r from-amber-600 via-amber-500 to-emerald-600 text-black px-4 py-2 text-xs font-bold flex flex-wrap items-center justify-center gap-3 sm:gap-6 shadow-md z-30">
+        <span className="flex items-center gap-1.5 uppercase tracking-wider text-[11px]">
+          <Shield className="h-3.5 w-3.5" /> Auto Electric Club Pro — Executive Edition
+        </span>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={openSubscription}
+            className="rounded-full bg-black/85 px-3 py-1 text-white hover:bg-black transition-colors shadow"
+          >
+            💳 GCash Subscription Plans
+          </button>
+          <button
+            type="button"
+            onClick={openDirectInstaller}
+            className="rounded-full bg-white px-3 py-1 text-black hover:bg-slate-100 transition-colors shadow inline-flex items-center gap-1"
+          >
+            <Download className="h-3 w-3" /> Direct Web App Install
+          </button>
+        </div>
+      </div>
+
       <AmbientBackdrop effects={effectiveEffects} theme={visualConfig.theme} />
       <div className="relative z-10 flex flex-col flex-1">
       <PublicHeaderBar
@@ -663,7 +705,7 @@ export const PublicLayout: React.FC = () => {
       />
 
       <main className="flex-1">
-        <Outlet context={{ settings, openSearch } satisfies PublicOutletContext} />
+        <Outlet context={{ settings, openSearch, openSubscription, openDirectInstaller } satisfies PublicOutletContext} />
       </main>
 
       <PublicFooterBar
@@ -685,6 +727,20 @@ export const PublicLayout: React.FC = () => {
       <DocumentViewerModal
         document={previewDoc}
         onClose={() => setPreviewDoc(null)}
+      />
+
+      <ExecutiveSubscriptionModal
+        isOpen={subModalOpen}
+        onClose={() => setSubModalOpen(false)}
+      />
+
+      <DirectAppDownloadModal
+        isOpen={installModalOpen}
+        onClose={() => setInstallModalOpen(false)}
+        onOpenSubscription={() => {
+          setInstallModalOpen(false);
+          setSubModalOpen(true);
+        }}
       />
 
       <OfflineIndicator />
